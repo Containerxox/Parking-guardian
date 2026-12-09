@@ -1,13 +1,11 @@
 # Parking Guardian 장비 (Raspberry Pi)
 
-Raspberry Pi와 카메라 모듈이 장애인 주차면 한 칸을 지켜보다가 **차가 들어오거나 나갈 때** 사진을 찍어 서버로 보내고, 매분 Heartbeat를 보낸다(기본 `PG_MODE=event`). 위반인지는 전부 서버가 판단한다.
+Raspberry Pi와 카메라 모듈이 장애인 주차면 한 칸을 지켜보다가 **차가 들어오거나 나갈 때** 사진을 찍어 서버로 보내고, 매분 Heartbeat를 보낸다. 위반인지는 전부 서버가 판단한다.
 
 ```text
 Pi: 5초마다 프레임 → 차량 탐지 → 주차면 점유 판정 → 바뀌면 사진 전송(arrived/confirm/refresh/left) → 응답에 따라 LED. 매분 Heartbeat
 서버: 장비 인증 → AI 판정 → 같은 차량은 한 사건으로 묶기 → 저장과 알림
 ```
-
-1분마다 무조건 사진을 보내는 예전 방식은 `PG_MODE=interval` 로 남아 있다. 운영용이 아니고, 이벤트 모드와의 성능 비교(Before/After 측정)를 위한 보조 모드다.
 
 ## 준비
 
@@ -25,7 +23,7 @@ Pi: 5초마다 프레임 → 차량 탐지 → 주차면 점유 판정 → 바�
    sudo apt install -y python3-picamera2 python3-opencv python3-requests
    ```
 
-   스티커·앞유리·번호판 판정은 서버가 하지만, 이벤트 모드의 주차면 점유 판정(차량 탐지)은 Pi 에서 돈다. 그래서 `ultralytics`(torch 포함)와 차량 탐지 모델(`yolo26s_ncnn_model/` 폴더 또는 `yolo26s.pt`)이 필요하다("이벤트 모드"와 "모델 선택" 참고). `PG_MODE=interval` 로만 쓸 때는 둘 다 필요 없다.
+   스티커·앞유리 판정은 서버가 하지만, 이벤트 모드의 주차면 점유 판정(차량 탐지)은 Pi 에서 돈다. 그래서 `ultralytics`(torch 포함)와 차량 탐지 모델(`yolo26s_ncnn_model/` 폴더 또는 `yolo26s.pt`)이 필요하다("이벤트 모드"와 "모델 선택" 참고).
 
 ## 실행
 
@@ -39,32 +37,29 @@ python3 pi_client.py
 |---|---|---|
 | `PG_SERVER_URL` | 서버 API 주소 | `http://127.0.0.1:5000/api/v1` |
 | `PG_DEVICE_KEY` | 장비 인증 키. 필수. 실제 장비는 운영자 화면에서 등록할 때 한 번 표시되는 키. 시드로 만든 데모 장비는 서버에서 `flask device-key RPI-A-GANGNAM-01` 로 얻는다(서버에 `SEED_DEVICE_KEY_SECRET` 이 없으면 `pgk_dev_rpi-a-gangnam-01` 같은 고정값, 있으면 그 비밀로 유도한 값. 공개 서버에서는 후자) | 없음 |
-| `PG_ZONE_NAME` | 이 카메라가 보는 구역 이름. 장비가 구역 하나에 연결돼 있으면 생략 | 없음 |
-| `PG_INTERVAL` | `interval` 모드의 촬영 주기(초). `event` 모드는 쓰지 않는다 | 60 |
 | `PG_SEND_WIDTH` | 전송할 사진의 최대 가로 픽셀. 이보다 큰 사진만 줄여서 보낸다 | 1280 |
 | `PG_JPEG_QUALITY` | 줄일 때 쓰는 JPEG 품질 | 92 |
 | `PG_LED_PIN` | LED가 연결된 BCM 핀 | 4 |
-| `PG_MODE` | `event`(점유 변화 때만 전송, 아래 "이벤트 모드". **운영 기본**) 또는 `interval`(1분마다 전송. 비교·성능 측정용, 아래 "interval 모드") | `event` |
 
-## 이벤트 모드 (`PG_MODE=event`, 기본)
+## 이벤트 모드
 
-Pi 가 주차면 한 칸의 점유를 판정해서 **상황이 바뀔 때만** 사진을 보낸다. 위반인지는 여전히 서버가 정한다(설계: 루트 `AI_FINAL_DESIGN.md` 10절 MVP, `docs/adr/0014`). 구현은 `pi_client.py` 의 `EventModeRunner` 이고 점유 판정은 아래 "주차면 점유 판정"의 `vehicle_detector.py` 다.
+Pi 가 주차면 한 칸의 점유를 판정해서 **상황이 바뀔 때만** 사진을 보낸다. 위반인지는 여전히 서버가 정한다(설계: 루트 `AI_FINAL_DESIGN.md` 10절 MVP, `docs/adr/0014`). 구현은 `pi_client.py` 의 `AsyncEventRunner` 이고 점유 판정은 아래 "주차면 점유 판정"의 `vehicle_detector.py` 다.
 
 | 상황 | Pi 가 하는 일 |
 |---|---|
 | 5초마다 | 저해상도(640x480) 프레임으로 차량 탐지 + ROI 점유 판정 |
-| 비점유 → 점유 (3프레임 연속) | `arrived` 사진 전송. 응답이 `violation_pending` 이면 60초 뒤 **새 사진**을 `confirm` 으로 전송 |
+| 비점유 → 점유 (3프레임 연속) | `arrived` 사진 전송. 서버가 위반 의심으로 판정하면 Heartbeat 응답의 `capture_confirm` 명령에 따라 **새 사진**을 `confirm` 으로 전송 |
 | 점유 중 | 60초마다 Heartbeat, 10분마다 `refresh` 사진 |
 | 점유 → 비점유 (6프레임 연속) | 빈 자리 사진을 `left` 로 전송. 대기 중인 confirm 은 취소 |
 | 비점유 중 | 60초마다 Heartbeat 만. 사진 없음 |
-| 전송 실패 | 로그만 남긴다. 재시도 큐 없음(MVP). 주차 중이면 다음 refresh 때 사진이 다시 간다 |
+| 전송 실패 | 로컬 Outbox 에 남겨 같은 내용으로 다시 보낸다(아래 표) |
 
 | 환경변수 | 설명 | 기본값 |
 |---|---|---|
 | `PG_DETECT_INTERVAL` | 점유 판정 프레임 간격(초) | 5 |
 | `PG_HEARTBEAT_INTERVAL` | Heartbeat 간격(초) | 60 |
 | `PG_REFRESH_INTERVAL` | 주차 중 확인 사진 간격(초) | 600 |
-| `PG_CONFIRM_DELAY` | `violation_pending` 응답 뒤 확인 사진까지(초) | 60 |
+| `PG_CONFIRM_DELAY` | 지금은 로그에만 쓰인다. 재촬영 시각은 서버 명령의 `due_at` 이 정한다 | 60 |
 | `PG_DETECTOR_MODEL` | 차량 탐지 모델. NCNN 폴더 또는 `.pt` | `yolo26s_ncnn_model` |
 | `PG_DETECTOR_IMGSZ` | 탐지 입력 크기 | 480 |
 | `PG_ROI`, `PG_OCC_*` | 주차면 ROI 와 판정 기준값 | 아래 표 |
@@ -73,9 +68,9 @@ Pi 가 주차면 한 칸의 점유를 판정해서 **상황이 바뀔 때만** �
 
 **Pi 4 에서 아직 확인하지 못한 것**: lores 스트림의 YUV420 → BGR 변환(`Hardware.capture_frame`), 탐지 속도와 메모리, 빈 자리와 옆 칸 차량 판정, 야간. PC 에서 확인한 것(상태 기계, 서버 연동, 샘플 3장의 ROI 판정, NCNN 내보내기)과 Pi 에서만 확인할 수 있는 것의 구분은 `docs/measurements/PC_VERIFICATION.md`.
 
-## 비동기 프로토콜 (`PG_PROTOCOL=async`, Phase 2)
+## 사진 전송: 로컬 Outbox와 비동기 접수
 
-위의 이벤트 모드와 **점유 판정·사진을 보내는 때는 같고 전송 방식만 다르다**. 기본값은 `sync`(지금까지의 방식, `POST /device/detections`)이고, 서버가 `QUEUE_BACKEND` 를 켜고 Worker 가 돌 때만 `async` 로 바꾼다(ADR 0019, 설계 6.10). 구현은 `pi_client.py` 의 `AsyncEventRunner` 와 `outbox.py` 다. 서버는 판정을 바로 돌려주지 않으므로 위반 확정·LED·confirm 이 Heartbeat 응답으로 온다.
+사진은 로컬 Outbox 에 먼저 저장한 뒤 `POST /device/detection-jobs` 로 보낸다. 서버에 `QUEUE_BACKEND` 가 켜져 있고 Worker 가 돌고 있어야 한다(ADR 0019, 설계 6.10). 구현은 `pi_client.py` 의 `AsyncEventRunner` 와 `outbox.py` 다. 서버는 판정을 바로 돌려주지 않으므로 위반 확정·LED·confirm 이 Heartbeat 응답으로 온다.
 
 | 상황 | 장비가 하는 일 |
 |---|---|
@@ -103,20 +98,11 @@ Pi 가 주차면 한 칸의 점유를 판정해서 **상황이 바뀔 때만** �
 
 | 환경변수 | 설명 | 기본값 |
 |---|---|---|
-| `PG_PROTOCOL` | `sync` \| `async` | `sync` |
 | `PG_OUTBOX_DIR` | 로컬 Outbox 디렉터리. SD 카드의 영구 위치에 둔다(재부팅 뒤에도 남아야 한다) | `~/.parking_guardian/outbox` |
 
-PC 에서는 `device/pc_event_test.py --protocol async` 로 같은 타임라인을 돌린다(아래 "PC에서 시험하기"). 자동 검증: `python -m pytest device/test_async_mode.py`(상태 기계·Outbox·명령 규칙), 서버와 맞물린 검증은 `backend/tests/test_async_device_integration.py`.
+PC 에서는 `device/pc_event_test.py` 로 같은 타임라인을 돌린다(아래 "PC에서 시험하기"). 자동 검증: `python -m pytest device/test_async_mode.py`(상태 기계·Outbox·명령 규칙), 서버와 맞물린 검증은 `backend/tests/test_async_device_integration.py`.
 
 **확인하지 못한 것**: 실제 Pi 의 SD 카드에서 쓰기 내구성과 전원 차단 시험, 느린 LTE 같은 실제 망에서의 지연, 서버와 별도 프로세스(Docker Compose)로 돌린 전체 경로(9단계).
-
-## interval 모드 (`PG_MODE=interval`, 비교·측정용)
-
-지금까지의 방식이다. 차가 있든 없든 `PG_INTERVAL`(60초)마다 사진을 찍어 보내고 Heartbeat 는 보내지 않는다(사진이 "살아 있다"를 겸한다). 점유 판정과 차량 탐지 모델이 필요 없다. 이벤트 모드가 서버 부하를 얼마나 줄이는지 같은 코드로 재는 것이 목적이고(`backend/scripts/measure.py --mode interval`, 결과 `docs/measurements/README.md`), 실제 장비 운영에는 쓰지 않는다. 삭제하지 않고 유지한다.
-
-```bash
-PG_MODE=interval python3 pi_client.py
-```
 
 ## 사진 크기와 압축
 
@@ -155,25 +141,15 @@ cd C:\parking_guardian\capston
 backend\venv\Scripts\python device\pi_client.py --image backend\uploads\sample_b.jpg --count 30 --detect-interval 0.5 --key pgk_dev_rpi-a-gangnam-01
 ```
 
-interval 모드는 모델 없이 전송 부분만 확인할 때 쓴다. `sample_b`는 스티커가 없는 차량이라 첫 번째는 `violation_pending`, 두 번째는 `violation`이 나온다.
-
-```powershell
-backend\venv\Scripts\python device\pi_client.py --mode interval --image backend\uploads\sample_b.jpg --count 2 --interval 1 --key pgk_dev_rpi-a-gangnam-01
-```
-
-테스트: `python -m pytest device -q` (점유 판정 10개 + 이벤트 모드 상태 기계 7개). 모델과 카메라 없이 돈다. 상태 기계를 실제 API에 붙인 통합 테스트는 `backend/tests/test_event_mode_integration.py`(점유는 가상, 판정은 Mock).
+테스트: `python -m pytest device -q`. 모델과 카메라 없이 돈다. 상태 기계를 실제 API에 붙인 통합 테스트는 `backend/tests/test_async_device_integration.py`(점유는 가상, 판정은 Mock).
 
 **Pi 없이 전체 경로 돌려 보기** (`pc_event_test.py`): 카메라 대신 사진 타임라인을 프레임으로 넣고 YOLO26s → ROI 판정 → 상태 기계 → 서버까지 실제 코드로 돈다. `empty` 는 실제 사진을 흐린 합성 프레임이라 "탐지 없음"만 흉내 낸다. 결과와 한계는 `docs/measurements/PC_VERIFICATION.md`.
 
 ```powershell
-backend\venv\Scripts\python device\pc_event_test.py --server http://127.0.0.1:5001/api/v1 --timeline "empty:60,backend/uploads/sample_b.jpg:200,empty:90" --speed 10
+backend\venv\Scripts\python device\pc_event_test.py --server http://127.0.0.1:15000/api/v1 --timeline "empty:60,backend/uploads/sample_b.jpg:200,empty:90" --speed 10
 ```
 
-실제 빈 자리 사진이 있으면 `empty` 대신 넣는다(`backend/uploads/sample_f.jpg`). 브라우저로 관리자 화면을 보면서 진행하려면 `--interactive`: 위반이 확정되면(`result=violation`) 멈추고 Enter 를 기다린다. 기다리는 동안 Heartbeat 는 실제 시간 60초마다 계속 보내고(서버의 10분 끊김 판정 방지), Enter 를 누르면 타임라인의 다음 항목(빈 자리)으로 건너뛰어 `left` 를 보낸다. 사진 요청을 기다리는 동안은 시뮬레이션 시계를 세운다(컨테이너 서버의 첫 추론은 모델 로딩으로 25초쯤 걸린다). 컨테이너 서버(5000)에 보내면 개발 DB 에 위반이 생긴다. 결과와 사용 가이드는 `docs/measurements/DOCKER_SIMULATION.md`.
-
-```powershell
-backend\venv\Scripts\python device\pc_event_test.py --server http://127.0.0.1:5000/api/v1 --key pgk_dev_rpi-a-gangnam-01 --interactive --timeline "backend/uploads/sample_f.jpg:60,backend/uploads/sample_d.jpg:700,backend/uploads/sample_f.jpg:90" --speed 10
-```
+실제 빈 자리 사진이 있으면 `empty` 대신 넣는다(`backend/uploads/sample_f.jpg`).
 
 주의: 현재 스티커 모델은 `sample_d`(스티커 있음)를 위반으로, `sample_e`(스티커 없음)를 정상으로 판정한다(라벨과 반대. `DOCKER_SIMULATION.md` 2절). 위반 경로를 보려면 `sample_d` 나 `sample_b` 를 쓴다.
 
@@ -276,11 +252,11 @@ journalctl -u parking-guardian -f
 | Pi에서 AI 실행 | YOLOv5m으로 차량 탐지 | 없음. 서버가 판단 |
 | 보내는 사진 | 차량마다 잘라서 여러 장 | 사진 전체 한 장 (가로 1280으로 축소) |
 | 차량이 없을 때 | 보내지 않음 | 보냄. 서버가 차량 이탈과 장비 연결 상태를 알 수 있음 |
-| 주소 | `/api/upload` | `/api/v1/device/detections` |
+| 주소 | `/api/upload` | `/api/v1/device/detection-jobs` (사진), `/api/v1/device/heartbeat` |
 | 인증 | 없음 | `X-Device-Key` 헤더 |
 | 장비 식별 | 본문의 `serial`, `user_id` | 인증 키로 서버가 판단 |
-| LED 기준 | 응답의 `stickers` 가 빈 배열 | 응답의 `result` 가 `violation` 또는 `violation_ongoing` |
-| 오류 처리 | 카메라를 끄고 반복은 계속 | 카메라는 그대로 두고 다음 주기에 재시도 |
+| LED 기준 | 응답의 `stickers` 가 빈 배열 | Heartbeat 응답의 `violation_active` |
+| 오류 처리 | 카메라를 끄고 반복은 계속 | 카메라는 그대로 두고 Outbox 의 사진을 같은 내용으로 재시도 |
 | 찍은 사진 | `/home/pi/pictures/` 에 계속 쌓임 | 임시 파일 하나를 덮어씀 |
 
 ## 확인되지 않은 것

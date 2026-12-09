@@ -1,61 +1,48 @@
 """Parking Guardian 장비 클라이언트 (Raspberry Pi + 카메라 모듈).
 
-두 가지 모드가 있다 (PG_MODE). 위반인지는 어느 모드든 서버가 판단한다.
-
-event (기본, 실제 운영 모드. AI_FINAL_DESIGN.md, docs/adr/0014): Pi 가 주차면 한 칸의 점유를 판정해서
-상황이 바뀔 때만 사진을 보낸다. Pi 는 "언제 보낼지"만 정하고 "위반인지"는 서버가 정한다.
+Pi 는 주차면 한 칸의 점유를 판정해서 상황이 바뀔 때만 사진을 보낸다 (AI_FINAL_DESIGN.md, docs/adr/0014).
+Pi 는 "언제 보낼지"만 정하고 "위반인지"는 서버가 정한다.
 
     5초마다 저해상도 프레임 -> YOLO 차량 탐지 -> ROI 점유 판정 (vehicle_detector.py)
-      비점유 -> 점유 (3프레임 연속):  arrived 사진 전송. 응답이 violation_pending 이면 60초 뒤 confirm 사진
+      비점유 -> 점유 (3프레임 연속):  arrived 사진 전송
       점유 중:                        60초마다 Heartbeat, 10분마다 refresh 사진
       점유 -> 비점유 (6프레임 연속):  left 사진 전송 (빈 자리)
       비점유 중:                      60초마다 Heartbeat 만. 사진 없음
-    전송에 실패하면 로그만 남긴다. 재시도 큐는 없다 (MVP). 주차 중이면 다음 refresh 때 사진이 다시 간다.
-    (PG_PROTOCOL=async 는 Phase 2: 로컬 Outbox 에 저장하고 같은 내용으로 재시도한다. AsyncEventRunner, outbox.py, 아래 설정 참고)
+    서버가 첫 위반 의심 판정을 하면 Heartbeat 응답의 confirm 명령으로 재촬영을 요청한다.
 
-interval (비교·성능 측정용 보조 모드, 지금까지의 방식): 1분마다 사진을 찍어 서버로 보낸다. 차가 없어도 보낸다.
-운영에는 쓰지 않고, 이벤트 모드와의 Before/After 비교(backend/scripts/measure.py, docs/measurements/)를 위해 남겨 둔다.
-
-    촬영 -> 크기 줄이기 -> 서버 전송 -> 응답에 따라 LED 켜기/끄기 -> 다음 주기까지 대기
+사진은 먼저 로컬 Outbox(outbox.py)에 저장하고 순서대로 POST /device/detection-jobs 로 보낸다(AsyncEventRunner).
+전송이 실패해도 같은 내용으로 다시 보내므로 사진이 유실되지 않는다. 서버는 판정을 바로 돌려주지 않는다(202).
 
 기존 image_send.py 와 달라진 점
-- Pi 에서 AI 모델(torch, YOLOv5)을 돌리지 않는다. 차량이 있는지도 서버가 판단한다.
+- Pi 에서 AI 모델(torch, YOLOv5)을 돌리지 않는다. 위반 판정은 서버가 한다. (차량 탐지용 작은 모델만 Pi 에서 돈다.)
 - 차량 부분만 잘라 보내지 않고 사진 전체를 보낸다. 서버는 가장 큰 앞유리 하나만 보므로
   옆 칸 차량이 위반으로 잡히지 않는다.
-- 차량이 없어도 매번 보낸다. 서버가 "차량이 나갔다"와 "장비가 살아 있다"를 알 수 있다.
-  (event 모드에서는 매분 Heartbeat 가 "살아 있다"를 맡는다. 서버의 연결 끊김 판정(EPISODE_GAP_MINUTES, 10분)은
-  마지막 사진과 마지막 Heartbeat 중 더 최근 시각을 기준으로 하므로, 주차 중 사진이 10분마다만 가도 끊김이 아니다.)
+- 매분 Heartbeat 가 "살아 있다"를 맡는다. 서버의 연결 끊김 판정(EPISODE_GAP_MINUTES, 10분)은
+  마지막 사진과 마지막 Heartbeat 중 더 최근 시각을 기준으로 하므로, 주차 중 사진이 10분마다만 가도 끊김이 아니다.
 - 장비 인증 키(X-Device-Key)로 인증한다. 회사, 주차장, 시리얼 번호는 보내지 않는다.
-- 오류가 나도 카메라를 끄지 않고 다음 주기에 다시 시도한다.
-- 찍은 사진을 Pi 에 쌓아 두지 않는다.
+- 오류가 나도 카메라를 끄지 않고 다음 단계에 다시 시도한다.
+- 찍은 사진을 Pi 에 쌓아 두지 않는다 (Outbox 의 미전송 사진만 남는다).
 
 설정은 환경변수로 한다 (device/README.md 참고).
 
     PG_SERVER_URL   서버 API 주소. 예: https://api.example.com/api/v1
     PG_DEVICE_KEY   장비 등록 때 한 번 표시되는 인증 키 (pgk_...)
-    PG_ZONE_NAME    (선택) 이 카메라가 보는 구역 이름. 장비가 구역 하나에 연결돼 있으면 생략
-    PG_INTERVAL     (선택) interval 모드의 촬영 주기(초). 기본 60
     PG_SEND_WIDTH   (선택) 전송할 사진의 최대 가로 픽셀. 이보다 크면 줄여서 보낸다. 기본 1280
     PG_JPEG_QUALITY (선택) 줄일 때 쓰는 JPEG 품질. 기본 92
     PG_LED_PIN      (선택) LED 가 연결된 BCM 핀 번호. 기본 4
 
-    PG_MODE               event | interval. 기본 event (interval 은 비교·측정용)
-    PG_PROTOCOL           (event) sync | async. 기본 sync (Phase 1: POST /device/detections, 판정을 응답으로 받음).
-                          async 는 Phase 2: Outbox 에 저장 후 POST /device/detection-jobs, confirm 은 Heartbeat 명령으로 받는다.
-                          서버가 QUEUE_BACKEND 를 켜고 Worker 가 돌 때만 쓴다.
-    PG_OUTBOX_DIR         (async) 로컬 Outbox 디렉터리. 기본 ~/.parking_guardian/outbox
-    PG_DETECT_INTERVAL    (event) 점유 판정 프레임 간격(초). 기본 5
-    PG_HEARTBEAT_INTERVAL (event) Heartbeat 간격(초). 기본 60
-    PG_REFRESH_INTERVAL   (event) 주차 중 확인 사진 간격(초). 기본 600
-    PG_CONFIRM_DELAY      (event) violation_pending 응답 뒤 확인 사진까지의 시간(초). 기본 60
-    PG_DETECTOR_MODEL     (event) 차량 탐지 모델. 기본 yolo26s_ncnn_model (폴더) 또는 yolo26s.pt
-    PG_DETECTOR_IMGSZ     (event) 탐지 입력 크기. 기본 480
-    PG_ROI, PG_OCC_*      (event) 주차면 ROI 와 판정 기준값. vehicle_detector.py 와 README 참고
+    PG_OUTBOX_DIR         로컬 Outbox 디렉터리. 기본 ~/.parking_guardian/outbox
+    PG_DETECT_INTERVAL    점유 판정 프레임 간격(초). 기본 5
+    PG_HEARTBEAT_INTERVAL Heartbeat 간격(초). 기본 60
+    PG_REFRESH_INTERVAL   주차 중 확인 사진 간격(초). 기본 600
+    PG_CONFIRM_DELAY      (지금은 로그에만 쓰인다. 재촬영 시각은 서버 명령의 due_at 이 정한다.) 기본 60
+    PG_DETECTOR_MODEL     차량 탐지 모델. 기본 yolo26s_ncnn_model (폴더) 또는 yolo26s.pt
+    PG_DETECTOR_IMGSZ     탐지 입력 크기. 기본 480
+    PG_ROI, PG_OCC_*      주차면 ROI 와 판정 기준값. vehicle_detector.py 와 README 참고
 
 PC 에서 카메라 없이 전송만 시험하기:
 
     python device/pi_client.py --image backend/uploads/sample_b.jpg --count 40 --detect-interval 0.5
-    python device/pi_client.py --mode interval --image backend/uploads/sample_b.jpg --once
 """
 from __future__ import annotations  # Raspberry Pi OS 의 Python 3.9 에서도 동작하도록
 
@@ -81,8 +68,6 @@ log = logging.getLogger("pi_client")
 
 CAPTURE_PATH = "/tmp/parking_guardian_capture.jpg"  # 매번 같은 파일을 덮어써서 저장 공간이 차지 않게 한다
 
-# 서버가 돌려주는 result 값. docs/design/API.md 의 "장비용 API" 참고
-VIOLATION_RESULTS = ("violation", "violation_ongoing")   # 위반 차량이 기록되어 있는 상태 -> LED 켬
 
 
 def get_pi_serial() -> str:
@@ -209,67 +194,7 @@ def load_jpeg(path: str, max_width: int, jpeg_quality: int = 92) -> bytes:
     return encoded.tobytes()
 
 
-def send_photo(server_url: str, device_key: str, jpeg: bytes, zone_name: str | None,
-               event: str | None = None, timeout=(5, 60)) -> dict | None:
-    """사진을 서버로 보내고 응답 JSON 을 돌려준다. 실패하면 이유를 로그에 남기고 None 을 돌려준다.
-
-    event 는 이벤트 모드에서 사진을 보내는 이유(arrived / confirm / refresh / left). interval 모드는 None.
-    """
-    now = datetime.now().astimezone()  # 시간대 정보를 포함해 보낸다. 예: 2026-10-01T21:03:00+09:00
-    form = {"detected_at": now.isoformat(timespec="seconds")}
-    if zone_name:
-        form["zone_name"] = zone_name
-    if event:
-        form["event"] = event
-    try:
-        response = requests.post(
-            f"{server_url.rstrip('/')}/device/detections",
-            headers={"X-Device-Key": device_key},
-            files={"file": (now.strftime("%Y%m%d_%H%M%S.jpg"), jpeg, "image/jpeg")},
-            data=form,
-            timeout=timeout,  # 연결 5초, 응답 60초. 서버의 첫 추론은 모델을 불러오느라 오래 걸린다
-        )
-    except requests.RequestException as exc:
-        log.warning("전송 실패 (다음 주기에 다시 시도): %s", exc)
-        return None
-
-    if response.status_code in (200, 201):
-        try:
-            return response.json()
-        except ValueError:
-            log.warning("서버 응답을 해석할 수 없습니다: %s", response.text[:200])
-            return None
-
-    try:
-        message = response.json().get("error", {}).get("message", "")
-    except ValueError:
-        message = response.text[:200]
-    if response.status_code == 401:
-        log.error("인증 실패(401): PG_DEVICE_KEY 를 확인하세요. 키를 재발급했다면 새 키로 바꿔야 합니다. %s", message)
-    elif response.status_code == 403:
-        log.error("거부됨(403): 장비, 주차장 또는 회사가 비활성 상태입니다. %s", message)
-    elif response.status_code == 503:
-        log.warning("서버의 AI 추론을 사용할 수 없습니다(503). 다음 주기에 다시 시도합니다. %s", message)
-    else:
-        log.warning("서버 오류(%s): %s", response.status_code, message)
-    return None
-
-
-def send_heartbeat(server_url: str, device_key: str) -> bool:
-    """장비가 살아 있음을 알린다. 이벤트 모드에서 매분 보낸다. 실패하면 로그만 남긴다."""
-    try:
-        response = requests.post(f"{server_url.rstrip('/')}/device/heartbeat",
-                                 headers={"X-Device-Key": device_key}, timeout=(5, 15))
-    except requests.RequestException as exc:
-        log.warning("Heartbeat 전송 실패: %s", exc)
-        return False
-    if response.status_code != 200:
-        log.warning("Heartbeat 서버 오류(%s)", response.status_code)
-        return False
-    return True
-
-
-# --- Phase 2 비동기 프로토콜 (ADR 0019, 설계 6.10). PG_PROTOCOL=async 일 때만 쓴다. 기본(sync)은 위의 Phase 1 그대로 ---
+# --- 비동기 프로토콜 (ADR 0019, 설계 6.10): Outbox 에 저장한 사진을 POST /device/detection-jobs 로 보낸다 ---
 
 RETRYABLE_STATUS = (404, 408, 425, 429)   # 404: 서버에 아직 비동기 접수가 켜져 있지 않음(QUEUE_BACKEND=none). 사진은 지키고 기다린다
 MIN_RETRY_DELAY = 0.5                     # full jitter 가 0 에 가까워도 바쁜 반복이 되지 않도록
@@ -343,16 +268,9 @@ def post_heartbeat(server_url: str, device_key: str, body: dict) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def parse_protocol(env=os.environ) -> str:
-    value = (env.get("PG_PROTOCOL") or "sync").strip().lower()
-    if value not in ("sync", "async"):
-        raise SystemExit(f"PG_PROTOCOL 은 sync 또는 async 입니다: {value!r}")
-    return value
-
-
 @dataclass
 class EventSettings:
-    """이벤트 모드의 시간 설정(초). 전부 환경변수로 바꿀 수 있다."""
+    """시간 설정(초). 전부 환경변수로 바꿀 수 있다."""
 
     detect_interval: float = 5.0
     heartbeat_interval: float = 60.0
@@ -369,112 +287,10 @@ class EventSettings:
         )
 
 
-class EventModeRunner:
-    """이벤트 모드의 상태 기계. 카메라, 탐지기, 전송 함수를 바깥에서 받아서 테스트와 측정에서도 그대로 쓴다.
-
-    camera:    capture_frame() -> 점유 판정용 BGR 프레임, capture() -> 전송할 JPEG bytes, set_led(bool)
-    detector:  process_frame(frame) 을 부르면 detector.tracker.state 가 현재 점유 판단(True/False/None)이 된다
-               (vehicle_detector.VehicleDetector 또는 같은 모양의 대역)
-    send_photo(jpeg, event) -> 서버 응답 dict 또는 None.  send_heartbeat() -> bool
-    clock / sleep 은 테스트에서 가짜 시간을 넣기 위한 것이다.
-    """
-
-    def __init__(self, camera, detector, settings: EventSettings, send_photo, send_heartbeat,
-                 clock=time.monotonic, sleep=time.sleep):
-        self.camera = camera
-        self.detector = detector
-        self.settings = settings
-        self.send_photo = send_photo
-        self.send_heartbeat = send_heartbeat
-        self.clock = clock
-        self.sleep = sleep
-
-        now = clock()
-        self.occupied: bool | None = None   # 장비가 마지막으로 서버에 알린 점유 상태. None = 부팅 직후
-        self.next_frame = now
-        self.next_heartbeat = now
-        self.confirm_due: float | None = None
-        self.refresh_due: float | None = None
-        self.photos_sent = 0
-        self.last_result: str | None = None
-
-    def step(self) -> None:
-        """기한이 된 일을 하고 다음 기한까지 잔다. main 은 이것을 반복해서 부른다."""
-        now = self.clock()
-        s = self.settings
-
-        if now >= self.next_heartbeat:
-            self.send_heartbeat()
-            self.next_heartbeat = now + s.heartbeat_interval
-
-        if self.confirm_due is not None and now >= self.confirm_due:
-            self.confirm_due = None
-            self._send("confirm")
-
-        if self.occupied and self.refresh_due is not None and now >= self.refresh_due:
-            self.refresh_due = now + s.refresh_interval
-            self._send("refresh")
-
-        if now >= self.next_frame:
-            self.next_frame = now + s.detect_interval
-            self.detector.process_frame(self.camera.capture_frame())
-            state = self.detector.tracker.state
-            if state is not None and state != self.occupied:
-                self._occupancy_changed(state, now)
-
-        due = [self.next_frame, self.next_heartbeat]
-        if self.confirm_due is not None:
-            due.append(self.confirm_due)
-        if self.occupied and self.refresh_due is not None:
-            due.append(self.refresh_due)
-        wait = min(due) - self.clock()
-        if wait > 0:
-            self.sleep(wait)
-
-    def _occupancy_changed(self, occupied: bool, now: float) -> None:
-        was_booting = self.occupied is None
-        self.occupied = occupied
-        if occupied:
-            log.info("차량 진입 확정 -> arrived 사진")
-            self.refresh_due = now + self.settings.refresh_interval
-            self._send("arrived")
-        else:
-            self.confirm_due = None     # 떠난 차의 확인 사진은 찍지 않는다
-            self.refresh_due = None
-            if was_booting:
-                log.info("부팅 직후 빈 자리. 사진 없이 Heartbeat 만 보낸다.")
-            else:
-                log.info("차량 출차 확정 -> left 사진")
-                self._send("left")
-
-    def _send(self, event: str) -> None:
-        try:
-            jpeg = self.camera.capture()
-        except Exception:
-            log.exception("촬영에 실패했습니다 (event=%s).", event)
-            return
-        body = self.send_photo(jpeg, event)
-        if body is None:
-            log.warning("%s 사진 전송 실패. 재시도하지 않는다 (주차 중이면 다음 refresh 때 다시 보낸다).", event)
-            return
-        self.photos_sent += 1
-        result = body.get("result")
-        self.last_result = result
-        inference = body.get("inference") or {}
-        log.info("%s -> result=%s violation_id=%s stickers=%s %sms (%d KB 전송)", event, result,
-                 body.get("violation_id"), inference.get("sticker_count"), inference.get("elapsed_ms"),
-                 len(jpeg) // 1024)
-        if body.get("episode_ended"):
-            log.info("서버가 이전 위반 사건을 종료했습니다.")
-        if result == "violation_pending" and self.occupied:
-            # 서버의 첫 판정이 위반. 2회 확정을 위해 새 사진을 한 장 더 찍어 보낸다 (같은 사진 재전송이 아니다).
-            self.confirm_due = self.clock() + self.settings.confirm_delay
-        self.camera.set_led(result in VIOLATION_RESULTS)
-
-
-class AsyncEventRunner(EventModeRunner):
-    """Phase 2 비동기 프로토콜 상태 기계 (ADR 0019 결정 8·9, 설계 6.9·6.10). EventModeRunner 와 점유 판정·전송 시점은 같고
-    전송 방식만 다르다: 서버는 판정을 바로 돌려주지 않으므로 응답으로 confirm 을 예약하지 않는다.
+class AsyncEventRunner:
+    """이벤트 모드 상태 기계 (ADR 0019 결정 8·9, 설계 6.9·6.10). 카메라, 탐지기, 전송 함수를 바깥에서 받아서
+    테스트와 PC 시험에서도 그대로 쓴다. 서버는 판정을 바로 돌려주지 않으므로 응답으로 confirm 을 예약하지 않고,
+    confirm 은 Heartbeat 응답의 명령으로 받는다.
 
     사진 전송: 촬영 -> Outbox(디스크)에 먼저 저장 -> 순서대로 전송. Outbox 가 가득 차면 오래된 refresh 만 정리하고, 그래도
     자리가 없으면 새 사진을 저장 실패로 거절한다(_send 가 False, store_failures + 1, 오류 로그. 기존 항목은 그대로).
@@ -491,13 +307,26 @@ class AsyncEventRunner(EventModeRunner):
         Heartbeat 가 성공하기 전까지 ack 는 계속 보낸다.
       - violation_active 로 LED 를 켜고 끈다 (응답에 판정이 없으므로).
 
-    camera / detector / clock / sleep 은 EventModeRunner 와 같다. wall 은 벽시계(초), rng 는 백오프 지터다(테스트용 주입).
+    camera:    capture_frame() -> 점유 판정용 BGR 프레임, capture() -> 전송할 JPEG bytes, set_led(bool)
+    detector:  process_frame(frame) 을 부르면 detector.tracker.state 가 현재 점유 판단(True/False/None)이 된다
+               (vehicle_detector.VehicleDetector 또는 같은 모양의 대역)
+    clock / sleep 은 테스트에서 가짜 시간을 넣기 위한 것이다. wall 은 벽시계(초), rng 는 백오프 지터다(테스트용 주입).
     """
 
     def __init__(self, camera, detector, settings: EventSettings, outbox, send_job, send_heartbeat,
                  clock=time.monotonic, sleep=time.sleep, wall=time.time, rng=random.random, health=None):
-        super().__init__(camera, detector, settings, send_photo=None, send_heartbeat=send_heartbeat,
-                         clock=clock, sleep=sleep)
+        self.camera = camera
+        self.detector = detector
+        self.settings = settings
+        self.send_heartbeat = send_heartbeat
+        self.clock = clock
+        self.sleep = sleep
+        now = clock()
+        self.occupied: bool | None = None   # 장비가 마지막으로 서버에 알린 점유 상태. None = 부팅 직후
+        self.next_frame = now
+        self.next_heartbeat = now
+        self.refresh_due: float | None = None
+        self.photos_sent = 0
         self.outbox = outbox
         self.send_job = send_job
         self.wall = wall
@@ -751,7 +580,7 @@ class AsyncEventRunner(EventModeRunner):
 
 
 class DeviceCamera:
-    """EventModeRunner 가 쓰는 카메라 어댑터: Hardware/FakeHardware 와 전송 설정을 묶는다."""
+    """AsyncEventRunner 가 쓰는 카메라 어댑터: Hardware/FakeHardware 와 전송 설정을 묶는다."""
 
     def __init__(self, hardware, send_width: int, jpeg_quality: int):
         self.hardware = hardware
@@ -769,7 +598,7 @@ class DeviceCamera:
 
 
 def run_event_mode(hardware, args, limit: int) -> None:
-    """이벤트 모드 main loop. limit 은 보낼 사진 수 상한(0 이면 무한). PC 시험용."""
+    """main loop. limit 은 보낼 사진 수 상한(0 이면 무한). PC 시험용."""
     from vehicle_detector import OccupancyConfig, VehicleDetector
 
     settings = EventSettings.from_env()
@@ -779,20 +608,12 @@ def run_event_mode(hardware, args, limit: int) -> None:
                                imgsz=int(os.environ.get("PG_DETECTOR_IMGSZ", "480")),
                                config=OccupancyConfig.from_env())
     camera = DeviceCamera(hardware, args.send_width, args.jpeg_quality)
-    protocol = parse_protocol()
-    if protocol == "async":
-        outbox_dir = os.environ.get("PG_OUTBOX_DIR") or os.path.join(os.path.expanduser("~"), ".parking_guardian",
-                                                                      "outbox")
-        runner = AsyncEventRunner(
-            camera, detector, settings, outbox=Outbox(outbox_dir, clock=time.time),
-            send_job=lambda item: post_job(args.server, args.key, item),
-            send_heartbeat=lambda body: post_heartbeat(args.server, args.key, body))
-        log.info("비동기 프로토콜(Phase 2) | Outbox %s | 대기 중 %d건", outbox_dir, len(runner.outbox.items()))
-    else:
-        runner = EventModeRunner(
-            camera, detector, settings,
-            send_photo=lambda jpeg, event: send_photo(args.server, args.key, jpeg, args.zone, event=event),
-            send_heartbeat=lambda: send_heartbeat(args.server, args.key))
+    outbox_dir = os.environ.get("PG_OUTBOX_DIR") or os.path.join(os.path.expanduser("~"), ".parking_guardian", "outbox")
+    runner = AsyncEventRunner(
+        camera, detector, settings, outbox=Outbox(outbox_dir, clock=time.time),
+        send_job=lambda item: post_job(args.server, args.key, item),
+        send_heartbeat=lambda body: post_heartbeat(args.server, args.key, body))
+    log.info("Outbox %s | 대기 중 %d건", outbox_dir, len(runner.outbox.items()))
     log.info("이벤트 모드 | 프레임 %.1f초 | Heartbeat %.0f초 | refresh %.0f초 | confirm %.0f초 | ROI %s",
              settings.detect_interval, settings.heartbeat_interval, settings.refresh_interval,
              settings.confirm_delay, detector.config.roi)
@@ -808,45 +629,22 @@ def run_event_mode(hardware, args, limit: int) -> None:
             break
 
 
-def run_cycle(hardware, args) -> None:
-    """한 주기: 촬영 -> 전송 -> LED."""
-    path = hardware.capture()
-    jpeg = load_jpeg(path, args.send_width, args.jpeg_quality)
-    body = send_photo(args.server, args.key, jpeg, args.zone)
-    if body is None:
-        return  # 서버와 통신하지 못했으면 LED 는 이전 상태로 둔다
-
-    result = body.get("result")
-    inference = body.get("inference") or {}
-    log.info("result=%s violation_id=%s stickers=%s %sms (%d KB 전송)",
-             result, body.get("violation_id"), inference.get("sticker_count"), inference.get("elapsed_ms"),
-             len(jpeg) // 1024)
-    if body.get("episode_ended"):
-        log.info("서버가 이전 위반 사건을 종료했습니다 (차량이 나갔거나 스티커가 확인됨).")
-    hardware.set_led(result in VIOLATION_RESULTS)
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Parking Guardian 장비 클라이언트")
     parser.add_argument("--server", default=os.environ.get("PG_SERVER_URL", "http://127.0.0.1:5000/api/v1"),
                         help="서버 API 주소 (PG_SERVER_URL)")
     parser.add_argument("--key", default=os.environ.get("PG_DEVICE_KEY", ""), help="장비 인증 키 (PG_DEVICE_KEY)")
-    parser.add_argument("--zone", default=os.environ.get("PG_ZONE_NAME") or None, help="구역 이름 (PG_ZONE_NAME)")
-    parser.add_argument("--interval", type=float, default=float(os.environ.get("PG_INTERVAL", "60")),
-                        help="촬영 주기(초)")
     parser.add_argument("--send-width", type=int, default=int(os.environ.get("PG_SEND_WIDTH", "1280")),
                         help="전송할 사진의 가로 픽셀")
     parser.add_argument("--jpeg-quality", type=int, default=int(os.environ.get("PG_JPEG_QUALITY", "92")),
                         help="크기를 줄일 때 쓰는 JPEG 품질 (1-100)")
     parser.add_argument("--led-pin", type=int, default=int(os.environ.get("PG_LED_PIN", "4")), help="LED BCM 핀")
-    parser.add_argument("--mode", choices=("event", "interval"), default=os.environ.get("PG_MODE", "event"),
-                        help="event: 점유 변화 때만 전송 (기본, 운영) | interval: 1분마다 전송 (비교·측정용) (PG_MODE)")
     parser.add_argument("--detect-interval", type=float, default=None,
-                        help="event 모드의 프레임 간격(초). 기본은 PG_DETECT_INTERVAL 또는 5")
+                        help="프레임 간격(초). 기본은 PG_DETECT_INTERVAL 또는 5")
     parser.add_argument("--image", help="카메라 대신 이 사진 파일을 보낸다 (PC 에서 시험할 때)")
     parser.add_argument("--once", action="store_true", help="한 번만 실행하고 끝낸다")
     parser.add_argument("--count", type=int, default=0,
-                        help="이 횟수만큼 실행하고 끝낸다 (0 이면 계속). event 모드에서는 step 횟수")
+                        help="이 횟수만큼 실행하고 끝낸다 (0 이면 계속). step 횟수")
     return parser.parse_args()
 
 
@@ -863,30 +661,10 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
 
     limit = 1 if args.once else args.count
-    log.info("서버: %s | 모드: %s | 주기: %.0f초 | 장비 시리얼: %s", args.server, args.mode, args.interval,
-             get_pi_serial())
-    hardware = FakeHardware(args.image) if args.image else Hardware(args.led_pin, lores=args.mode == "event")
-    done = 0
+    log.info("서버: %s | 장비 시리얼: %s", args.server, get_pi_serial())
+    hardware = FakeHardware(args.image) if args.image else Hardware(args.led_pin, lores=True)
     try:
-        if args.mode == "event":
-            run_event_mode(hardware, args, limit)
-            return 0
-        while True:
-            started = time.time()
-            try:
-                run_cycle(hardware, args)
-            except Exception:
-                # 한 번의 오류로 멈추지 않는다. 카메라도 끄지 않는다.
-                log.exception("이번 주기에서 오류가 발생했습니다. 다음 주기에 다시 시도합니다.")
-
-            done += 1
-            if limit and done >= limit:
-                break
-            remaining = args.interval - (time.time() - started)
-            if remaining > 0:
-                time.sleep(remaining)
-            else:
-                log.warning("처리가 주기보다 %.1f초 더 걸렸습니다.", -remaining)
+        run_event_mode(hardware, args, limit)
     except KeyboardInterrupt:
         log.info("종료합니다.")
     finally:

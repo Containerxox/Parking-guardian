@@ -394,13 +394,10 @@ def test_classify_job_response(status, kind):
         assert outcome.retry_after == 7
 
 
-def test_phase1_runner_is_untouched_by_default():
-    from pi_client import EventModeRunner, parse_protocol
-
-    assert parse_protocol({}) == "sync" and parse_protocol({"PG_PROTOCOL": "async"}) == "async"
-    assert issubclass(AsyncEventRunner, EventModeRunner)
-    with pytest.raises(SystemExit):
-        parse_protocol({"PG_PROTOCOL": "carrier-pigeon"})
+def test_settings_come_from_environment():
+    settings = EventSettings.from_env({"PG_DETECT_INTERVAL": "2", "PG_REFRESH_INTERVAL": "300"})
+    assert settings.detect_interval == 2 and settings.refresh_interval == 300
+    assert settings.heartbeat_interval == 60 and settings.confirm_delay == 60
 
 
 # --- the real HTTP transport (requests stubbed) --------------------------------------------------------------
