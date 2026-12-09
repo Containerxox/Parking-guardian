@@ -39,6 +39,10 @@ git clone https://github.com/ultralytics/yolov5 ..\yolov5
 pip install -r ..\yolov5\requirements.txt       # opencv, numpy, pandas 포함
 # models\default.pt (앞유리), models\last.pt (스티커) 를 넣는다
 
+# ONNX Runtime 으로 돌리려면 (INFERENCE_BACKEND=onnx, 선택). torch 와 yolov5 는 필요 없다.
+# 확인된 조합: onnxruntime 1.32.0 + numpy 2.5.2. models\onnx\default.onnx, last.onnx 는 benchmarks\onnx 의 변환 스크립트로 만든다
+pip install onnxruntime==1.32.0
+
 flask --app wsgi db upgrade     # Table 생성
 flask --app wsgi seed           # 데모 데이터 입력, 계정과 장비 키가 출력된다
 ```
@@ -52,6 +56,23 @@ python wsgi.py                  # http://127.0.0.1:5000
 ```
 
 API 는 모델을 읽지 않는다(`INFERENCE_BACKEND=none`). 사진 판정은 큐를 읽는 Worker(`flask judge-worker`)가 한다. 사진 접수부터 판정까지 보려면 아래 "Docker Compose로 전체 실행"을 쓴다.
+
+### 추론 방식 선택 (`INFERENCE_BACKEND`)
+
+Worker 가 두 YOLOv5 모델을 어떻게 돌릴지 환경변수로 고른다. 기본은 `yolo`(PyTorch)이고 판정 규칙은 어느 쪽이든 같다.
+
+| 값 | 동작 | 필요한 것 |
+|---|---|---|
+| `yolo` (미설정 시 기본) | PyTorch (`torch.hub`, yolov5 AutoShape) | torch, torchvision, `../yolov5`, `models/*.pt` |
+| `onnx` | ONNX Runtime CPU. 같은 전처리·NMS·판정을 numpy로 구현(`app/adapters/onnx_yolo.py`) | onnxruntime, numpy, opencv, `models/onnx/*.onnx`. **torch·yolov5 불필요** |
+| `mock` | 파일 이름으로 판정(테스트) | 없음 |
+| `none` | 추론하지 않음(API, Relay) | 없음 |
+
+- 위 네 값이 아니면(오타, 빈 문자열, 예전 `http` 포함) **시작할 때 오류**로 멈춘다. 다른 방식으로 조용히 돌지 않는다. 앞뒤 공백과 대소문자는 무시한다.
+- ONNX 전용 변수: `WINDOW_ONNX_PATH`, `STICKER_ONNX_PATH`(기본 `models/onnx/default.onnx`, `last.onnx`), `ONNX_NUM_THREADS`(ONNX Runtime 스레드 수, 0 = ORT 기본값). 신뢰도 기준 `WINDOW_CONF`·`STICKER_CONF`, `WINDOW_CLASS_NAME`, `INFERENCE_IMAGE_SIZE`는 두 방식이 같은 값을 쓴다.
+- Docker Compose: `WORKER_INFERENCE_BACKEND=onnx docker compose up -d worker` 는 같은 Worker 이미지를 ONNX 로 돌린다(기본은 yolo). torch 없는 이미지는 `docker compose --profile onnx up -d --build worker-onnx`(먼저 `docker compose stop worker`).
+- 이 선택은 **구현 준비 단계**다. PyTorch 와 ONNX 의 속도·정확도·자원 사용량 비교와 어느 쪽을 쓸지의 결정은 AWS 에 배포한 뒤(REDESIGN_PLAN Stage 3c)에 한다. 두 방식의 수치가 같다는 보장도 없다(런타임 간 부동소수점 차이로 임계값 근처 판정이 달라질 수 있음).
+- 같은 입력에서 두 방식의 결과가 같은지는 `tests/test_onnx_equivalence.py`(yolov5 원본과 비교), `integration/phase2/judgement.py yolo|onnx`(Compose 판정)로 확인한다.
 
 설정은 `backend/.env` 로 바꾼다. 항목은 `.env.example` 참고. 기본 DB는 `instance/parking_guardian.db` (SQLite) 이고, `DATABASE_URL` 을 주면 PostgreSQL을 쓴다.
 

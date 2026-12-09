@@ -161,7 +161,7 @@ SQS --> Judge Worker: 작업 선점 -> YOLO 판정 -> 사건 묶기 -> 위반 �
 |---|---|
 | `SECRET_KEY`, `JWT_SECRET` | 서명 키. 로컬 개발에서는 임의 값 사용, 서버에서는 반드시 변경 |
 | `DATABASE_URL` | 미설정 시 `backend/instance/` 아래 SQLite. PostgreSQL이면 `postgresql+psycopg://...` |
-| `INFERENCE_BACKEND` | `yolo`(실제 모델, Worker), `mock`(테스트), `none`(모델을 쓰지 않는 API와 Relay) |
+| `INFERENCE_BACKEND` | `yolo`(PyTorch, Worker 기본), `onnx`(ONNX Runtime, Worker 선택), `mock`(테스트), `none`(모델을 쓰지 않는 API와 Relay). 그 밖의 값은 시작 시 오류. 자세한 내용은 `backend/README.md` |
 | `STORAGE_BACKEND` | `local`(기본) 또는 `s3`(`S3_BUCKET` 필요) |
 | `QUEUE_BACKEND` | `sqs`일 때 Phase 2 비동기 경로 사용(`SQS_QUEUE_URL`, `SQS_DLQ_URL` 필요) |
 | `SEED_DEMO_DATA` | `1`이면 시작 시 데모 계정과 장비 생성 |

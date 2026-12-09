@@ -96,10 +96,14 @@ class Config:
     # --- AI inference ---
     # yolo = load the models in this process (the judgement Worker); mock = no model, for tests;
     # none = this process never judges a photo (API, Relay).
-    INFERENCE_BACKEND = os.environ.get("INFERENCE_BACKEND", "yolo")  # yolo | mock | none
+    INFERENCE_BACKEND = os.environ.get("INFERENCE_BACKEND", "yolo")  # yolo (PyTorch) | onnx (ONNX Runtime) | mock | none; others are an error
     YOLOV5_DIR = os.environ.get("YOLOV5_DIR", str(BASE_DIR.parent / "yolov5"))
     WINDOW_MODEL_PATH = os.environ.get("WINDOW_MODEL_PATH", str(BASE_DIR / "models" / "default.pt"))
     STICKER_MODEL_PATH = os.environ.get("STICKER_MODEL_PATH", str(BASE_DIR / "models" / "last.pt"))
+    # INFERENCE_BACKEND=onnx: the same two models exported by benchmarks/onnx (dynamic shape, FP32, opset 17)
+    WINDOW_ONNX_PATH = os.environ.get("WINDOW_ONNX_PATH", str(BASE_DIR / "models" / "onnx" / "default.onnx"))
+    STICKER_ONNX_PATH = os.environ.get("STICKER_ONNX_PATH", str(BASE_DIR / "models" / "onnx" / "last.onnx"))
+    ONNX_NUM_THREADS = int(os.environ.get("ONNX_NUM_THREADS", "0"))  # ONNX Runtime intra-op threads; 0 = its default
     WINDOW_CLASS_NAME = os.environ.get("WINDOW_CLASS_NAME", "windshield,car_window")  # accepted names, comma separated
     WINDOW_CONF = float(os.environ.get("WINDOW_CONF", "0.25"))
     STICKER_CONF = float(os.environ.get("STICKER_CONF", "0.5"))

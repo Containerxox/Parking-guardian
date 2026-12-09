@@ -1,7 +1,9 @@
 """Inference port and its adapters.
 
 The API only depends on `analyze(image_bytes, filename) -> InferenceResult`.
-- YoloInference: the two YOLOv5 models, loaded in-process. Used by the judgement Worker.
+- YoloInference: the two YOLOv5 models (PyTorch), loaded in-process. Used by the judgement Worker.
+- OnnxInference: the same two models exported to ONNX, run with ONNX Runtime (CPU). Same pipeline and verdict rules; needs
+  neither torch nor yolov5. Selected with INFERENCE_BACKEND=onnx.
 - MockInference: no model needed. Used by tests and when torch is not installed.
 - NoInference: for processes that never judge a photo (the API and the Relay). It loads nothing and refuses to analyze.
 """
@@ -345,12 +347,84 @@ class YoloInference:
         )
 
 
+class OnnxInference(YoloInference):
+    """The same two-stage pipeline as YoloInference, with the models run by ONNX Runtime instead of PyTorch.
+
+    Everything except the models is inherited unchanged: the lock, the states (cold/loading/ready/failed), preload(),
+    warm_up(), the metrics, the largest-windshield rule, the crop and the mapping of sticker boxes back to the photo,
+    and the verdict. Only the two places that touch a model are replaced: _ensure_loaded() (load the .onnx files) and
+    _detect() (yolov5's pre- and post-processing in numpy, see onnx_yolo.py). It imports neither torch nor yolov5.
+    """
+
+    name = "onnx"
+
+    def __init__(self, window_model_path, sticker_model_path, window_class_name="car_window", window_conf=0.25,
+                 sticker_conf=0.25, image_size=640, load_attempts=3, retry_delay=5.0, onnx_threads=0):
+        super().__init__(yolov5_dir="", window_model_path=window_model_path, sticker_model_path=sticker_model_path,
+                         window_class_name=window_class_name, window_conf=window_conf, sticker_conf=sticker_conf,
+                         image_size=image_size, load_attempts=load_attempts, retry_delay=retry_delay, torch_threads=0)
+        self.onnx_threads = int(onnx_threads)  # 0 = ONNX Runtime's default
+
+    def _ensure_loaded(self):
+        if self._window_model is not None:
+            return
+        with self._lock:
+            if self._window_model is not None:
+                return
+            try:
+                from .onnx_yolo import OnnxYoloModel
+
+                started = time.time()
+                window_model = OnnxYoloModel(self.window_model_path, self.window_conf, self.onnx_threads)
+                sticker_model = OnnxYoloModel(self.sticker_model_path, self.sticker_conf, self.onnx_threads)
+                if not self.window_class_names & set(window_model.names.values()):
+                    raise InferenceError(
+                        f"window model has none of the classes {sorted(self.window_class_names)}: {window_model.names}")
+                self._sticker_model = sticker_model
+                self._window_model = window_model
+                elapsed = time.time() - started
+                metrics.MODEL_LOAD_SECONDS.set(elapsed)
+                self._set_state("ready")
+                log.info("ONNX models loaded in %.1fs", elapsed)
+            except InferenceError:
+                self._set_state("failed")
+                log.exception("model load failed")
+                raise
+            except Exception as exc:  # missing onnxruntime, missing or broken .onnx file ...
+                self._set_state("failed")
+                log.exception("model load failed")
+                raise InferenceError(f"model load failed: {exc}") from exc
+
+    @staticmethod
+    def _detect(model, image_bgr, size):
+        return model.detect(image_bgr, size)
+
+
+BACKENDS = ("yolo", "onnx", "mock", "none")
+
+
 def build_inference(config) -> object:
-    backend = config.get("INFERENCE_BACKEND", "yolo")
+    """INFERENCE_BACKEND: yolo (PyTorch, the default when unset), onnx, mock or none. Anything else raises ValueError, so a
+    misspelling stops the process at start-up instead of silently running another backend."""
+    backend = str(config.get("INFERENCE_BACKEND", "yolo")).strip().lower()
+    if backend not in BACKENDS:
+        raise ValueError(f"unknown INFERENCE_BACKEND {config.get('INFERENCE_BACKEND')!r}: use one of {', '.join(BACKENDS)}")
     if backend == "mock":
         return MockInference(config.get("MOCK_INFERENCE_VERDICT", VIOLATION))
     if backend == "none":
         return NoInference()
+    if backend == "onnx":
+        return OnnxInference(
+            window_model_path=config["WINDOW_ONNX_PATH"],
+            sticker_model_path=config["STICKER_ONNX_PATH"],
+            window_class_name=config["WINDOW_CLASS_NAME"],
+            window_conf=config["WINDOW_CONF"],
+            sticker_conf=config["STICKER_CONF"],
+            image_size=config["INFERENCE_IMAGE_SIZE"],
+            load_attempts=config.get("MODEL_LOAD_ATTEMPTS", 3),
+            retry_delay=config.get("MODEL_LOAD_RETRY_SECONDS", 5.0),
+            onnx_threads=config.get("ONNX_NUM_THREADS", 0),
+        )
     return YoloInference(
         yolov5_dir=config["YOLOV5_DIR"],
         window_model_path=config["WINDOW_MODEL_PATH"],
