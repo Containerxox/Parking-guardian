@@ -785,7 +785,7 @@ def test_postgres_heartbeat_racing_an_ingest(app, send, client, memory_storage):
         assert as_utc(machine.last_heartbeat_at) > before
 
 
-# --- Phase 1 stays as it was --------------------------------------------------------------------------------
+# --- ingest is off without a queue --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("app_overrides", [{}])   # QUEUE_BACKEND left at its default: none
 def test_ingest_is_off_when_no_queue_is_configured(app, send, app_overrides):
@@ -794,20 +794,13 @@ def test_ingest_is_off_when_no_queue_is_configured(app, send, app_overrides):
     assert _inbox_files(app) == []
 
 
-def test_phase1_sync_endpoint_is_unchanged_with_the_queue_on(app, upload):
-    response = upload(GANGNAM)
-    assert response.status_code == 201
-    with app.app_context():
-        assert _jobs() == [] and adapters.queue().depth() == 0
-
-
 # --- heartbeat only moves the signal forward (decision 2026-11-02) ------------------------------------------
 
 def _heartbeat(client, serial=GANGNAM):
     return client.post(f"{API}/device/heartbeat", headers={"X-Device-Key": dev_api_key(serial)})
 
 
-def test_heartbeat_still_updates_the_signal_as_in_phase1(app, client):
+def test_heartbeat_updates_the_signal(app, client):
     with app.app_context():
         machine = _machine()
         machine.last_heartbeat_at = utcnow() - timedelta(minutes=5)

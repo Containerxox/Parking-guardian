@@ -78,7 +78,7 @@ class Config:
     S3_PREFIX = os.environ.get("S3_PREFIX", "")
     AWS_REGION = os.environ.get("AWS_REGION")  # optional; boto3 also reads it from the environment
 
-    # Phase 2 judgement queue (ADR 0019, adapters/queue.py). none = no queue: the Phase 1 synchronous path.
+    # Phase 2 judgement queue (ADR 0019, adapters/queue.py). none = no queue: photo ingest is off (404).
     # Nothing reads these yet; the ingest API (step 4) and the worker (step 5) will.
     QUEUE_BACKEND = os.environ.get("QUEUE_BACKEND", "none")  # none | fake | sqs
     SQS_QUEUE_URL = os.environ.get("SQS_QUEUE_URL", "")      # FIFO queue (.fifo)
@@ -94,21 +94,9 @@ class Config:
     MAX_CONTENT_LENGTH = int(os.environ.get("MAX_UPLOAD_MB", "15")) * 1024 * 1024
 
     # --- AI inference ---
-    INFERENCE_BACKEND = os.environ.get("INFERENCE_BACKEND", "yolo")  # yolo | mock | http
-    # --- http backend (API calls the separate inference service, ADR 0018) ---
-    # INFERENCE_BACKEND=http needs INFERENCE_URL (the app refuses to start without it). The numbers below are
-    # starting points, not operating values: the deadline and the concurrency limit are chosen from E0/S0
-    # (design doc 4.2, T2/T3).
-    INFERENCE_URL = os.environ.get("INFERENCE_URL", "")  # e.g. http://inference:8000
-    AI_CLIENT_DEADLINE = float(os.environ.get("AI_CLIENT_DEADLINE", "10"))  # seconds for the whole call, retries included
-    AI_CLIENT_CONNECT_TIMEOUT = float(os.environ.get("AI_CLIENT_CONNECT_TIMEOUT", "1"))
-    AI_CLIENT_RETRIES = int(os.environ.get("AI_CLIENT_RETRIES", "1"))  # extra attempts on busy / could not connect
-    # Calls to the AI service allowed at once (the bulkhead). Keep it BELOW the number of API threads, or every
-    # thread can end up waiting for the AI and the admin API starves.
-    AI_CLIENT_MAX_CONCURRENCY = int(os.environ.get("AI_CLIENT_MAX_CONCURRENCY", "4"))
-    # Only read to warn about a bulkhead that is not smaller than the thread count; gunicorn gets the value
-    # from the same variable on its command line (Dockerfile CMD).
-    GUNICORN_THREADS = int(os.environ.get("GUNICORN_THREADS", "4"))
+    # yolo = load the models in this process (the judgement Worker); mock = no model, for tests;
+    # none = this process never judges a photo (API, Relay).
+    INFERENCE_BACKEND = os.environ.get("INFERENCE_BACKEND", "yolo")  # yolo | mock | none
     YOLOV5_DIR = os.environ.get("YOLOV5_DIR", str(BASE_DIR.parent / "yolov5"))
     WINDOW_MODEL_PATH = os.environ.get("WINDOW_MODEL_PATH", str(BASE_DIR / "models" / "default.pt"))
     STICKER_MODEL_PATH = os.environ.get("STICKER_MODEL_PATH", str(BASE_DIR / "models" / "last.pt"))
@@ -116,16 +104,10 @@ class Config:
     WINDOW_CONF = float(os.environ.get("WINDOW_CONF", "0.25"))
     STICKER_CONF = float(os.environ.get("STICKER_CONF", "0.5"))
     INFERENCE_IMAGE_SIZE = int(os.environ.get("INFERENCE_IMAGE_SIZE", "640"))
-    # torch intra-op threads. 0 = leave the torch default (what the Prototype has always run with: the number of
-    # cores it sees). The inference service STARTS at 1 (wsgi_inference.py, inference_service/__init__.py): a
-    # starting value, not the operating value. E0/E1 on EKS decide it.
+    # torch intra-op threads. 0 = leave the torch default (the number of cores it sees). The operating value is
+    # chosen from measurements on the real nodes (REDESIGN_PLAN Stage 3b).
     TORCH_NUM_THREADS = int(os.environ.get("TORCH_NUM_THREADS", "0"))
-    # Inference service only. Photos allowed to wait behind the one being processed; one more is refused (503 busy).
-    INFERENCE_MAX_WAITING = int(os.environ.get("INFERENCE_MAX_WAITING", "2"))
-    # Test/drill only: extra milliseconds every photo spends inside the model slot. Keep 0 in production.
-    INFERENCE_FAULT_DELAY_MS = int(os.environ.get("INFERENCE_FAULT_DELAY_MS", "0"))
     # Background model load: total attempts and the base wait between them (waits grow: delay x attempt).
-    # After the last failure the inference service reports /healthz 503 so Kubernetes restarts the container.
     MODEL_LOAD_ATTEMPTS = int(os.environ.get("MODEL_LOAD_ATTEMPTS", "3"))
     MODEL_LOAD_RETRY_SECONDS = float(os.environ.get("MODEL_LOAD_RETRY_SECONDS", "5"))
 

@@ -8,7 +8,7 @@ DB 의 published_at / lease_until 을 2일 전으로 돌려서 만든다(복구 
   RC DLQ 로 간 메시지가 사라짐      RD inbox 사진이 7일 보존으로 이미 삭제됨
   RE Relay 3개 동시 복구            RF 임계값 안쪽(23시간)은 건드리지 않음
 
-실행: docker compose -f docker-compose.phase2.yml up -d --build 뒤 `python integration/phase2/recovery.py`.
+실행: docker compose -f docker-compose.yml up -d --build 뒤 `python integration/phase2/recovery.py`.
 pg-phase2 스택 전용(guard()). 개발 DB(5432)나 AWS 는 건드리지 않는다.
 """
 import subprocess

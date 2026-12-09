@@ -8,9 +8,6 @@ from .config import Config
 
 
 def create_app(test_config: dict | None = None) -> Flask:
-    # Imported here, not at the top: `inference_service` imports app.adapters.inference, which runs this
-    # package's __init__. Keeping the database/auth/CORS packages out of module scope lets that service
-    # start without them (tests/test_inference_service_isolation.py).
     from flask_cors import CORS
     from werkzeug.middleware.proxy_fix import ProxyFix
 

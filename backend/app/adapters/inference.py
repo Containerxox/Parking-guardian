@@ -1,17 +1,15 @@
 """Inference port and its adapters.
 
 The API only depends on `analyze(image_bytes, filename) -> InferenceResult`.
-- YoloInference: the two YOLOv5 models, loaded in-process (current phase).
+- YoloInference: the two YOLOv5 models, loaded in-process. Used by the judgement Worker.
 - MockInference: no model needed. Used by tests and when torch is not installed.
-A later phase replaces YoloInference with an HTTP client to a separate inference service.
+- NoInference: for processes that never judge a photo (the API and the Relay). It loads nothing and refuses to analyze.
 """
 import logging
 import sys
 import threading
 import time
-import uuid
 from dataclasses import dataclass, field
-from urllib.parse import quote
 
 from .. import metrics
 
@@ -43,44 +41,6 @@ class InferenceResult:
         if not self.has_window:
             return NO_VEHICLE
         return PERMITTED if self.stickers else VIOLATION
-
-    def to_dict(self) -> dict:
-        return {
-            "backend": self.backend,
-            "verdict": self.verdict,
-            "window": self.window,
-            "sticker_count": len(self.stickers),
-            "stickers": self.stickers,
-            "elapsed_ms": self.elapsed_ms,
-        }
-
-    @classmethod
-    def from_dict(cls, body) -> "InferenceResult":
-        """Parse what `to_dict()` produced (the inference service's JSON response).
-
-        `verdict` and `sticker_count` are derived, so they are only used to check that the body agrees with
-        itself. Anything malformed becomes an InferenceError, which device.py already answers with 503.
-        """
-        try:
-            if not isinstance(body, dict):
-                raise ValueError("body is not an object")
-            verdict = body["verdict"]
-            if verdict not in (NO_VEHICLE, PERMITTED, VIOLATION):
-                raise ValueError(f"unknown verdict {verdict!r}")
-            window = body.get("window")
-            stickers = body.get("stickers", [])
-            if not isinstance(stickers, list):
-                raise ValueError("stickers is not a list")
-            elapsed_ms = body.get("elapsed_ms", 0)
-            if isinstance(elapsed_ms, bool) or not isinstance(elapsed_ms, int):
-                raise ValueError("elapsed_ms is not an integer")
-            result = cls(has_window=window is not None, stickers=stickers, window=window,
-                         elapsed_ms=elapsed_ms, backend=str(body.get("backend", "unknown")))
-            if result.verdict != verdict:
-                raise ValueError(f"verdict {verdict!r} does not match window/stickers ({result.verdict!r})")
-            return result
-        except (KeyError, ValueError, TypeError) as exc:
-            raise InferenceError(f"malformed inference response: {exc}") from exc
 
 
 class MockInference:
@@ -115,6 +75,23 @@ class MockInference:
             return InferenceResult(has_window=False, backend=self.name)
         stickers = [{"coords": [10, 10, 20, 20], "confidence": 1.0}] if verdict == PERMITTED else []
         return InferenceResult(has_window=True, window=window, stickers=stickers, backend=self.name)
+
+
+class NoInference:
+    """The API and the Relay never run the model (the Worker does), so they have nothing to load.
+    INFERENCE_BACKEND=none: ready at once, and analyze() refuses so a mistaken call cannot pass unnoticed."""
+
+    name = "none"
+    state = "ready"
+
+    def preload(self, **kwargs) -> dict:
+        return {}
+
+    def warm_up(self) -> None:
+        """No model to load."""
+
+    def analyze(self, image_bytes: bytes, filename: str = ""):
+        raise InferenceError("INFERENCE_BACKEND=none: this process does not judge photos")
 
 
 class YoloInference:
@@ -283,7 +260,7 @@ class YoloInference:
                 raise InferenceError(f"model load failed: {exc}") from exc
 
     def _apply_torch_threads(self, torch) -> None:
-        """Only reaches threads that start afterwards; wsgi_inference.py also sets OMP_NUM_THREADS for the rest."""
+        """Only reaches threads that start afterwards; set OMP_NUM_THREADS in the environment for the rest."""
         if self.torch_threads:
             torch.set_num_threads(self.torch_threads)
 
@@ -368,219 +345,12 @@ class YoloInference:
         )
 
 
-class _CallFailed(Exception):
-    """Internal: how one analyze() call ended badly. `outcome` is the metric label, `error` what the caller sees."""
-
-    def __init__(self, outcome: str, error: Exception):
-        super().__init__(str(error))
-        self.outcome = outcome
-        self.error = error
-
-
-class HttpInference:
-    """Asks the separate inference service (inference_service/) instead of loading the models in this process.
-
-    Every kind of failure has exactly one treatment (tests/test_inference_http.py has the same table):
-
-      200                              InferenceResult
-      400 invalid_image                InvalidImageError, never retried: the same photo would fail again
-      503 busy                         retried (the service refused before touching the photo)
-      could not connect / connect timeout   retried (nothing reached the service)
-      503 model_unavailable            InferenceError, not retried: the service said it cannot judge
-      read timeout, connection dropped after sending     InferenceError, not retried: the photo may be in
-                                       progress, sending it again would only add load
-      anything else (other status, bad JSON, self-contradicting body)    InferenceError, not retried
-      bulkhead full                    InferenceError at once, nothing is sent
-
-    Retries: at most `retries` extra attempts, each only if the wait fits in what is left of `deadline` (one
-    budget for the whole call, including waits). The wait is the Retry-After of the service, or `retry_backoff`
-    when absent/unreadable; a Retry-After above `max_retry_wait` means "do not bother" and ends the call.
-    Timeouts per attempt: connect = min(connect_timeout, time left), read = time left. The read timeout bounds
-    the wait for the first byte of the answer, which is the whole analysis because the service replies once.
-
-    Bulkhead: at most `max_concurrency` calls at the same time; the next one fails immediately, so a slow
-    inference service cannot hold every API thread (the admin API keeps its threads). The default 4 is NOT an
-    operating value: with 4 API threads it would let every thread wait for the AI. It must stay below the thread
-    count and is chosen from E0/S0 (design doc 4.2, T2); build_inference warns when it does not.
-
-    X-Request-Id is for tracing only (logs on both sides). It is NOT an idempotency key: the service does not
-    deduplicate on it. Duplicate analysis is avoided by the retry rules above (only requests the service
-    refused or never received are repeated), not by the id.
-
-    Known limit of the deadline: it is enforced between attempts and through the `requests` timeouts, which are
-    per socket operation (connect, then each wait for data), not a wall-clock total. DNS lookup is not covered
-    by the connect timeout, and a server that sends its answer in slow pieces can run past the deadline. The
-    inference service replies in one piece after the analysis, so in practice the read timeout (= time left)
-    bounds the call, but the 10 s is a design target, not a guarantee.
-
-    `device.py` is unchanged: InferenceError -> 503 inference_unavailable, InvalidImageError -> 400.
-    """
-
-    name = "http"
-    state = "remote"  # /readyz must not depend on the inference service (design doc 3.4)
-
-    def __init__(self, base_url, deadline=10.0, connect_timeout=1.0, retries=1, max_concurrency=4,
-                 retry_backoff=0.2, max_retry_wait=2.0, session=None, clock=time.monotonic, sleep=time.sleep):
-        self.url = str(base_url).rstrip("/") + "/v1/analyze"
-        self.deadline = float(deadline)
-        self.connect_timeout = float(connect_timeout)
-        self.retries = max(0, int(retries))
-        self.retry_backoff = float(retry_backoff)
-        self.max_retry_wait = float(max_retry_wait)
-        self.max_concurrency = max(1, int(max_concurrency))
-        self._slots = threading.BoundedSemaphore(self.max_concurrency)
-        self._clock = clock
-        self._sleep = sleep
-        if session is None:
-            import requests
-            from requests.adapters import HTTPAdapter
-
-            session = requests.Session()
-            adapter = HTTPAdapter(pool_maxsize=max(1, int(max_concurrency)))
-            session.mount("http://", adapter)
-            session.mount("https://", adapter)
-        self._session = session
-
-    def warm_up(self) -> None:
-        """Nothing to load here; the inference service warms itself up."""
-
-    def preload(self, **kwargs) -> dict:
-        return {}
-
-    def analyze(self, image_bytes: bytes, filename: str = "") -> InferenceResult:
-        if not self._slots.acquire(blocking=False):
-            metrics.AI_CLIENT_REQUESTS.labels("bulkhead_full").inc()
-            raise InferenceError("too many calls to the inference service in flight")
-        metrics.AI_CLIENT_IN_FLIGHT.inc()
-        started = self._clock()
-        try:
-            try:
-                result = self._call(image_bytes, filename, started)
-            except _CallFailed as failed:
-                metrics.AI_CLIENT_REQUESTS.labels(failed.outcome).inc()
-                raise failed.error from failed.__cause__
-            metrics.AI_CLIENT_REQUESTS.labels("ok").inc()
-            return result
-        finally:
-            metrics.AI_CLIENT_DURATION.observe(self._clock() - started)
-            metrics.AI_CLIENT_IN_FLIGHT.dec()
-            self._slots.release()
-
-    def _call(self, image_bytes: bytes, filename: str, started: float) -> InferenceResult:
-        import requests
-
-        headers = {"Content-Type": "application/octet-stream", "X-Filename": quote(filename or "", safe=""),
-                   "X-Request-Id": uuid.uuid4().hex}  # the same id on every attempt of this call
-        give_up_at = started + self.deadline
-        attempt = 0
-        while True:
-            remaining = give_up_at - self._clock()
-            if remaining <= 0:
-                raise _CallFailed("timeout", InferenceError("inference service deadline exceeded"))
-            try:
-                response = self._session.post(self.url, data=image_bytes, headers=headers,
-                                              timeout=(min(self.connect_timeout, remaining), remaining))
-            except requests.exceptions.ConnectTimeout as exc:
-                failure, reason, wait = self._connect_failure(exc), "connect_error", self.retry_backoff
-            except requests.exceptions.ConnectionError as exc:
-                if _may_have_reached_the_service(exc):
-                    raise _CallFailed("connection_lost", InferenceError(f"connection lost: {exc}")) from exc
-                failure, reason, wait = self._connect_failure(exc), "connect_error", self.retry_backoff
-            except requests.exceptions.Timeout as exc:
-                raise _CallFailed("timeout", InferenceError("inference service did not answer in time")) from exc
-            except requests.exceptions.RequestException as exc:
-                raise _CallFailed("bad_response", InferenceError(f"inference request failed: {exc}")) from exc
-            else:
-                outcome = self._handle(response)  # an InferenceResult, or the seconds to wait after "busy"
-                if isinstance(outcome, InferenceResult):
-                    return outcome
-                failure = _CallFailed("busy", InferenceError("inference service is busy"))
-                reason, wait = "busy", outcome
-            if attempt >= self.retries or wait > self.max_retry_wait or wait >= give_up_at - self._clock():
-                raise failure
-            self._sleep(wait)
-            attempt += 1
-            metrics.AI_CLIENT_RETRIES.labels(reason).inc()
-
-    @staticmethod
-    def _connect_failure(exc) -> _CallFailed:
-        failure = _CallFailed("connect_error", InferenceError(f"cannot connect to the inference service: {exc}"))
-        failure.__cause__ = exc
-        return failure
-
-    def _handle(self, response):
-        """Turn a response into a result or an exception; for busy, return the seconds to wait before a retry."""
-        status = response.status_code
-        try:
-            body = response.json()
-        except ValueError:
-            body = None
-        error = body.get("error") if isinstance(body, dict) else None
-        if status == 200:
-            try:
-                return InferenceResult.from_dict(body)
-            except InferenceError as exc:
-                raise _CallFailed("bad_response", exc) from exc
-        if status == 400 and error == "invalid_image":
-            raise _CallFailed("invalid_image", InvalidImageError("the inference service could not decode the image"))
-        if status == 503 and error == "busy":
-            return self._retry_after(response)
-        if status == 503 and error == "model_unavailable":
-            raise _CallFailed("unavailable", InferenceError("inference service model is unavailable"))
-        raise _CallFailed("bad_response", InferenceError(f"inference service answered status {status}"))
-
-    def _retry_after(self, response) -> float:
-        try:
-            return max(0.0, float(response.headers.get("Retry-After")))
-        except (TypeError, ValueError):
-            return self.retry_backoff
-
-
-def _may_have_reached_the_service(exc) -> bool:
-    """True when requests reports a connection that broke after it was open (the request may have been sent),
-    as opposed to one that could never be opened (refused, unreachable)."""
-    import urllib3
-
-    cause = exc.args[0] if exc.args else None
-    cause = getattr(cause, "reason", cause)
-    return isinstance(cause, (urllib3.exceptions.ProtocolError, urllib3.exceptions.ReadTimeoutError))
-
-
-def report_bulkhead(client: HttpInference, threads: int, workers: int) -> None:
-    """Log how many AI calls can be in flight, from the worker/thread numbers gunicorn really runs with.
-    Each worker has its own bulkhead, so the total is workers x the limit."""
-    limit = client.max_concurrency
-    log.info("HttpInference: AI_CLIENT_MAX_CONCURRENCY=%d per worker, %d threads per worker, %d workers: "
-             "%d in total can be in flight", limit, threads, workers, limit * workers)
-    if limit >= threads:
-        log.warning("AI_CLIENT_MAX_CONCURRENCY=%d is not below the %d threads gunicorn runs: every thread of a "
-                    "worker can end up waiting for the inference service.", limit, threads)
-
-
-def _build_http_inference(config) -> HttpInference:
-    url = config.get("INFERENCE_URL")
-    if not url:
-        raise ValueError("INFERENCE_BACKEND=http needs INFERENCE_URL (for example http://inference:8000)")
-    limit = config.get("AI_CLIENT_MAX_CONCURRENCY", 4)
-    threads = config.get("GUNICORN_THREADS", 4)
-    if limit >= threads:
-        log.warning("AI_CLIENT_MAX_CONCURRENCY=%s is not below the %s API threads: every thread can end up waiting "
-                    "for the inference service. Choose the value from the E0/S0 measurements.", limit, threads)
-    return HttpInference(
-        url,
-        deadline=config.get("AI_CLIENT_DEADLINE", 10.0),
-        connect_timeout=config.get("AI_CLIENT_CONNECT_TIMEOUT", 1.0),
-        retries=config.get("AI_CLIENT_RETRIES", 1),
-        max_concurrency=limit,
-    )
-
-
 def build_inference(config) -> object:
     backend = config.get("INFERENCE_BACKEND", "yolo")
     if backend == "mock":
         return MockInference(config.get("MOCK_INFERENCE_VERDICT", VIOLATION))
-    if backend == "http":
-        return _build_http_inference(config)
+    if backend == "none":
+        return NoInference()
     return YoloInference(
         yolov5_dir=config["YOLOV5_DIR"],
         window_model_path=config["WINDOW_MODEL_PATH"],

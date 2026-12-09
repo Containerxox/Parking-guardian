@@ -8,7 +8,7 @@
   W6 로딩 실패   모델 파일이 없으면 오류 종료(코드 1), 큐는 그대로
   W7 Relay 종료  `docker stop` → 종료 코드 0, 수 초 안
 
-실행: docker compose -f docker-compose.phase2.yml up -d --build 뒤 `python integration/phase2/shutdown.py`. pg-phase2 스택 전용(guard()).
+실행: docker compose -f docker-compose.yml up -d --build 뒤 `python integration/phase2/shutdown.py`. pg-phase2 스택 전용(guard()).
 "잠금으로 붙잡기": 접수는 장비 행을 잠그므로 Worker 를 멈춘 채 작업을 접수한 뒤, 장비 행을 잠그고 Worker 를 시작한다. Worker 는 추론까지 끝낸 다음
 `_apply` 에서 그 잠금을 기다리며 status=processing 으로 멈춘다 → 그때 신호를 보낸다(타이밍에 의존하지 않는다).
 """

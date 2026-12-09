@@ -421,15 +421,6 @@ def test_after_the_job_is_cleaned_up_a_replay_naming_the_forgotten_command_is_re
     assert_refused(post(client, session, 4, command_id=command_id), app, before)
 
 
-# --- Phase 1 is untouched -----------------------------------------------------------------------------------
-
-def test_the_phase1_synchronous_endpoint_is_unaffected(app, client, upload):
-    first, second = upload(GANGNAM), upload(GANGNAM)
-    assert (first.status_code, second.status_code) == (200, 201)        # pending, then confirmed by the second sighting
-    with app.app_context():
-        assert db.session.scalars(select(DetectionJob)).all() == []
-
-
 # --- PostgreSQL: real concurrency and the index as the last defence -----------------------------------------
 
 def test_postgres_concurrent_confirms_for_one_command_create_exactly_one_job(app, client, started, worker,

@@ -1,18 +1,14 @@
-"""How the Docker build is laid out (design doc 9.6 step 3-1, 3-2). Static checks on the files only; the images
-themselves are built and exercised by backend/scripts/check_inference_service.py and check_phase1_compose.py.
+"""How the Docker build is laid out. Static checks on the files only; the images are built by CI and docker compose.
 
-  prototype  the build the project always had (API + torch + YOLOv5 in one image). It stays the LAST stage, so
-             `docker build` without --target and docker-compose.yml keep producing it.
-  api        no torch, no YOLOv5, no OpenCV: the API talks to the inference service (INFERENCE_BACKEND=http).
-  inference  the two models behind gunicorn_inference.conf.py; only what the service imports.
+  worker  API dependencies + torch + YOLOv5 (`flask judge-worker`).
+  api     no torch, no YOLOv5, no OpenCV (INFERENCE_BACKEND=none). It is the LAST stage, so a plain `docker build` makes it.
 """
 import re
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent
 DOCKERFILE = (BACKEND / "Dockerfile").read_text(encoding="utf-8")
-INFERENCE_REQUIREMENTS = (BACKEND / "requirements-inference.txt").read_text(encoding="utf-8")
-PHASE1_COMPOSE = (BACKEND.parent / "docker-compose.phase1.yml").read_text(encoding="utf-8")
+COMPOSE = (BACKEND.parent / "docker-compose.yml").read_text(encoding="utf-8")
 
 
 def stages():
@@ -26,20 +22,12 @@ def stages():
     return named
 
 
-def requirement_names(text):
-    names = set()
-    for line in text.splitlines():
-        line = line.split("#")[0].strip()
-        if line:
-            names.add(re.split(r"[<>=!~\[; ]", line)[0].lower().replace("_", "-"))
-    return names
-
-
-def test_the_three_targets_exist_and_the_prototype_stays_the_default():
+def test_the_targets_exist_and_the_api_stays_the_default():
     found = stages()
 
-    assert {"prototype", "api", "inference"} <= set(found)
-    assert list(found)[-1] == "prototype"  # the last stage is what a plain `docker build` produces
+    assert {"worker", "api"} <= set(found)
+    assert "prototype" not in found and "inference" not in found
+    assert list(found)[-1] == "api"  # the last stage is what a plain `docker build` produces
 
 
 def test_api_image_has_no_ai_dependencies():
@@ -50,59 +38,26 @@ def test_api_image_has_no_ai_dependencies():
     assert "requirements.txt" in api
 
 
-def test_api_image_keeps_the_migrations_and_the_prototype_start_command():
+def test_api_image_keeps_the_migrations_and_the_start_command():
     api = stages()["api"]
 
     assert "flask db upgrade" in api and "MIGRATE_ON_START" in api
     assert "gunicorn -c gunicorn.conf.py wsgi:app" in api
-    assert re.search(r"INFERENCE_BACKEND=http", api)  # this image has no models to run in-process
+    assert re.search(r"INFERENCE_BACKEND=none", api)  # this image never runs the models
 
 
-def test_prototype_image_is_still_the_all_in_one_build():
-    prototype = stages()["prototype"]
+def test_worker_image_runs_the_models_and_the_judgement_worker():
+    worker = stages()["worker"]
 
     assert "torch" in DOCKERFILE and "yolov5" in DOCKERFILE.lower()
-    assert "pip install -r requirements.txt" in prototype
-    assert "flask db upgrade" in prototype and "gunicorn -c gunicorn.conf.py wsgi:app" in prototype
-    assert "INFERENCE_BACKEND=http" not in prototype  # unchanged behaviour: models run in-process
+    assert "pip install -r requirements.txt" in worker
+    assert re.search(r"INFERENCE_BACKEND=yolo", worker)
+    assert 'CMD ["flask", "judge-worker"]' in worker
+    assert "gunicorn" not in worker  # it serves no HTTP
 
 
-def test_inference_image_runs_the_inference_service_only():
-    inference = stages()["inference"]
-
-    assert "torch" in inference
-    assert "pip install -r requirements-inference.txt" in inference
-    assert "pip install -r requirements.txt" not in inference
-    assert "gunicorn -c gunicorn_inference.conf.py wsgi_inference:app" in inference
-    assert "flask db upgrade" not in inference and "MIGRATE_ON_START" not in inference
-    assert "EXPOSE 8000" in inference
-
-
-def test_inference_image_copies_only_what_the_service_imports():
-    inference = stages()["inference"]
-
-    assert not re.search(r"^COPY \. \.", inference, flags=re.MULTILINE)  # no migrations, scripts or tests
-    for needed in ("app", "inference_service", "wsgi_inference.py", "gunicorn_inference.conf.py"):
-        assert needed in inference
-
-
-def test_inference_requirements_leave_out_database_auth_and_cloud_packages():
-    names = requirement_names(INFERENCE_REQUIREMENTS)
-
-    for forbidden in ("flask-sqlalchemy", "sqlalchemy", "flask-migrate", "flask-cors", "bcrypt", "pyjwt",
-                      "psycopg", "boto3", "pytest"):
-        assert forbidden not in names, forbidden
-    assert {"flask", "python-dotenv", "prometheus-client", "gunicorn"} <= names
-
-
-def test_gunicorn_is_pinned_to_the_version_that_was_checked():
-    assert re.search(r"^gunicorn==\d+\.\d+\.\d+\s*$", INFERENCE_REQUIREMENTS, flags=re.MULTILINE)
-
-
-def test_the_phase1_compose_file_adds_the_inference_service_and_switches_the_api():
-    assert "inference:" in PHASE1_COMPOSE and "target: inference" in PHASE1_COMPOSE
-    assert "target: api" in PHASE1_COMPOSE
-    assert "INFERENCE_BACKEND: http" in PHASE1_COMPOSE
-    assert "INFERENCE_URL: http://inference:8000" in PHASE1_COMPOSE
-    assert "/readyz" in PHASE1_COMPOSE  # the inference healthcheck
-    assert "INFERENCE_FAULT_DELAY_MS" in PHASE1_COMPOSE  # for the delay drill
+def test_the_compose_file_builds_the_two_targets_and_gives_the_api_no_model():
+    assert re.search(r"target:\s*api\b", COMPOSE) and re.search(r"target:\s*worker\b", COMPOSE)
+    assert "INFERENCE_BACKEND: none" in COMPOSE and "INFERENCE_BACKEND: yolo" in COMPOSE
+    assert "flask judge-worker" in COMPOSE and "flask outbox-relay" in COMPOSE
+    assert "prototype" not in COMPOSE and "INFERENCE_URL" not in COMPOSE

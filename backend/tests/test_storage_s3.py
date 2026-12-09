@@ -21,7 +21,9 @@ class FakeS3Client:
     def __init__(self):
         self.objects: dict[tuple[str, str], tuple[bytes, str]] = {}
 
-    def put_object(self, Bucket, Key, Body, ContentType):
+    def put_object(self, Bucket, Key, Body, ContentType, IfNoneMatch=None):
+        if IfNoneMatch == "*" and (Bucket, Key) in self.objects:   # S3 conditional write: never replace
+            raise _missing("PreconditionFailed", "PutObject")
         self.objects[(Bucket, Key)] = (bytes(Body), ContentType)
 
     def get_object(self, Bucket, Key):
@@ -76,7 +78,9 @@ def test_violation_photo_goes_to_s3_and_is_served_from_it(app, client, auth, upl
 
     violation_id = upload(GANGNAM).get_json()["violation_id"]
     stored = [key for (_bucket, key) in fake.objects]
-    assert stored == [f"violations/company-1/parking-lot-1/{_today_path()}/violation-{violation_id}.jpg"] or len(stored) == 1
+    # Phase 2: the photo first lands in inbox/ (ingest), the evidence copy under violations/ is made by the Worker
+    assert f"violations/company-1/parking-lot-1/{_today_path()}/violation-{violation_id}.jpg" in stored
+    assert len(stored) == 2 and any(key.startswith("inbox/") for key in stored)
 
     info = client.get(f"{API}/violations/{violation_id}/image-url", headers=auth("kim@a.com")).get_json()
     image = client.get(info["url"].split("localhost", 1)[-1])

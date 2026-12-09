@@ -77,13 +77,11 @@ def test_seed_secrets_set_initial_values_and_never_reset_them(tmp_path, monkeypa
         shown = app.test_cli_runner().invoke(args=["device-key", GANGNAM])
         assert shown.output.strip() == derived
 
-        def upload(key):
-            import io
-            return client.post(f"{API}/device/detections", data={"file": (io.BytesIO(JPEG_BYTES), "violation.jpg")},
-                               content_type="multipart/form-data", headers={"X-Device-Key": key})
+        def heartbeat(key):
+            return client.post(f"{API}/device/heartbeat", headers={"X-Device-Key": key})
 
-        assert upload(derived).status_code == 201
-        assert upload(f"pgk_dev_{GANGNAM.lower()}").status_code == 401
+        assert heartbeat(derived).status_code == 200                       # the derived key authenticates the device
+        assert heartbeat(f"pgk_dev_{GANGNAM.lower()}").status_code == 401  # the old development key no longer does
 
         with app.app_context():
             hashes_before = {a.email: a.password_hash for a in db.session.scalars(select(Admin))}

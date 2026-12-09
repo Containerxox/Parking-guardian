@@ -47,9 +47,7 @@ def test_operator_indicators(app, client, auth, upload, ids, monkeypatch):
         "name": "담당자 없는 주차장", "address": "x", "company_id": ids["companies"]["B회사"]}).get_json()
     key = client.post(f"{API}/machines", headers=root, json={
         "parking_lot_id": lot["id"], "serial_number": "RPI-B-NEW-01", "name": "Camera-01"}).get_json()["api_key"]
-    unassigned = client.post(f"{API}/device/detections", headers={"X-Device-Key": key},
-                             data={"file": (io.BytesIO(JPEG_BYTES), "violation.jpg")},
-                             content_type="multipart/form-data")
+    unassigned = upload("RPI-B-NEW-01", key=key)
     assert unassigned.status_code == 201
 
     assert summary()["failed_notifications"] == 2

@@ -1,8 +1,8 @@
-"""The image build workflow (.github/workflows/build-push.yml): Phase 1 split (design doc 9.1, 9.6 step 5-5) plus the Phase 2
-Worker image (ADR 0019, 2026-11-03: the `prototype` target, repository parking-guardian/worker).
+"""The image build workflow (.github/workflows/build-push.yml): three images, backend (the `api` target, also used by the
+Relay), frontend and the Phase 2 Worker (the `worker` target, repository parking-guardian/worker).
 
 Static checks on the file only (no YAML package needed). The workflow itself runs on GitHub, and it must not be pushed
-before the ECR repository `parking-guardian/inference` exists (infra data stack applied), otherwise the inference job
+before the ECR repository `parking-guardian/worker` exists (infra data stack applied), otherwise the worker job
 fails and `update-config`, which needs every build job, never runs.
 """
 import re
@@ -21,35 +21,28 @@ def matrix_entries():
     return entries
 
 
-def test_four_images_are_built():
-    assert set(matrix_entries()) == {"backend", "frontend", "inference", "worker"}
+def test_three_images_are_built():
+    assert set(matrix_entries()) == {"backend", "frontend", "worker"}
 
 
-def test_backend_is_built_from_the_api_target_not_the_prototype():
-    """A plain `docker build` makes the Prototype (torch inside). The API image must be the `api` target."""
+def test_backend_is_built_from_the_api_target():
+    """A plain `docker build` makes the last stage; the API image is chosen explicitly as the `api` target."""
     assert re.search(r"target:\s*api\b", matrix_entries()["backend"])
     assert "target: ${{ matrix.target }}" in WORKFLOW  # handed to docker/build-push-action
 
 
-def test_inference_is_built_from_the_inference_target():
-    assert re.search(r"target:\s*inference\b", matrix_entries()["inference"])
-
-
-def test_the_worker_is_built_from_the_prototype_target():
-    """The Phase 2 worker runs the models in-process AND talks to the database, S3 and SQS: that is the `prototype` stage
-    (API dependencies + torch + YOLOv5). `api` has no torch, `inference` has no database/S3/SQS packages."""
-    assert re.search(r"target:\s*prototype\b", matrix_entries()["worker"])
+def test_the_worker_is_built_from_the_worker_target():
+    """The Phase 2 worker runs the models in-process AND talks to the database, S3 and SQS: that is the `worker` stage
+    (API dependencies + torch + YOLOv5). `api` has no torch."""
+    assert re.search(r"target:\s*worker\b", matrix_entries()["worker"])
     dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text(encoding="utf-8")
-    assert re.search(r"^FROM ai-deps AS prototype\s*$", dockerfile, flags=re.MULTILINE)
-    assert "requirements.txt" in dockerfile.split("AS prototype", 1)[1]   # the stage installs the API requirements (sqlalchemy, boto3 ...)
-    inference_stage = dockerfile.split("AS inference", 1)[1].split("AS prototype", 1)[0]
-    assert "COPY requirements.txt" not in inference_stage                 # which is why the inference image cannot be the worker
+    assert re.search(r"^FROM ai-deps AS worker\s*$", dockerfile, flags=re.MULTILINE)
+    assert "requirements.txt" in dockerfile.split("AS worker", 1)[1].split("AS api", 1)[0]   # sqlalchemy, boto3 ...
 
 
-def test_only_the_ai_images_need_the_yolov5_source_and_the_big_disk():
+def test_only_the_worker_needs_the_yolov5_source_and_the_big_disk():
     entries = matrix_entries()
-    assert re.search(r"yolov5:\s*true", entries["inference"])
-    assert re.search(r"yolov5:\s*true", entries["worker"])     # prototype copies yolov5 into /opt/yolov5 (build context "yolov5")
+    assert re.search(r"yolov5:\s*true", entries["worker"])     # the worker stage copies yolov5 into /opt/yolov5 (build context "yolov5")
     assert not re.search(r"yolov5:\s*true", entries["backend"])  # the api target never touches it
     assert not re.search(r"yolov5:\s*true", entries["frontend"])
     assert "build-contexts: ${{ matrix.yolov5 && 'yolov5=./yolov5' || '' }}" in WORKFLOW
@@ -61,9 +54,9 @@ def test_images_go_to_the_repository_named_after_the_component():
     assert 'repository=parking-guardian/${{ matrix.component }}' in WORKFLOW
 
 
-def test_the_config_repo_tags_are_updated_for_all_four_images():
+def test_the_config_repo_tags_are_updated_for_all_three_images():
     loop = re.search(r"for image in \(([^)]*)\)", WORKFLOW).group(1)
-    assert set(re.findall(r'"parking-guardian/(\w+)"', loop)) == {"backend", "frontend", "inference", "worker"}
+    assert set(re.findall(r'"parking-guardian/(\w+)"', loop)) == {"backend", "frontend", "worker"}
     assert "needs: build" in WORKFLOW  # one tag commit only when every image is in ECR
 
 
@@ -72,15 +65,15 @@ def test_the_tag_edit_still_fails_loudly_when_an_image_entry_is_missing():
     assert "sys.exit" in WORKFLOW
 
 
-def test_paths_that_trigger_a_build_still_cover_the_inference_code():
-    assert '"backend/**"' in WORKFLOW  # inference_service/, wsgi_inference.py and the Dockerfile are under backend/
+def test_paths_that_trigger_a_build_cover_the_backend_and_the_frontend():
+    assert '"backend/**"' in WORKFLOW and '"frontend/**"' in WORKFLOW  # the Dockerfile is under backend/
 
 
-# --- build context (added after the first Phase 1 CI run failed: `path "./inference" not found`) -------------------
+# --- build context (added after an early CI run failed: `path "./inference" not found`) ----------------------------
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-EXPECTED_CONTEXT = {"backend": "./backend", "frontend": "./frontend", "inference": "./backend",
-                    "worker": "./backend"}  # inference and worker are built from backend/
+EXPECTED_CONTEXT = {"backend": "./backend", "frontend": "./frontend",
+                    "worker": "./backend"}  # backend and worker are built from backend/ (two targets of one Dockerfile)
 
 
 def declared_context(entry_text):
@@ -93,8 +86,9 @@ def test_every_component_declares_its_own_build_context():
     assert {name: declared_context(text) for name, text in entries.items()} == EXPECTED_CONTEXT
 
 
-def test_inference_is_built_from_the_backend_directory_not_from_a_folder_named_after_it():
-    """The context used to be `./${{ matrix.component }}`, which made the inference job look for ./inference."""
+def test_the_context_is_declared_per_entry_not_derived_from_the_component_name():
+    """The context used to be `./${{ matrix.component }}`, which made a component whose folder has another name (the
+    worker is built from ./backend) look for ./worker."""
     assert "context: ./${{ matrix.component }}" not in WORKFLOW
     assert re.search(r"^\s+context:\s*\$\{\{ matrix\.context \}\}\s*$", WORKFLOW, flags=re.MULTILINE)
 
@@ -108,13 +102,6 @@ def test_every_declared_context_is_a_real_directory_with_a_dockerfile():
         assert (folder / "Dockerfile").is_file(), f"{name}: no Dockerfile in {context}"
 
 
-def test_the_inference_files_the_dockerfile_copies_are_inside_its_context():
-    """The inference stage copies these paths; if the context were wrong the build would fail the same way."""
-    context = REPO_ROOT / declared_context(matrix_entries()["inference"])
-    for needed in ("requirements-inference.txt", "app", "inference_service", "wsgi_inference.py", "gunicorn_inference.conf.py"):
-        assert (context / needed).exists(), needed
-
-
 # --- Phase 2: the worker image reaches the config repo and ECR (P1, P2) ---------------------------------------------------
 
 CONFIG_REPO = REPO_ROOT.parent / "parking-guardian-config"
@@ -122,7 +109,7 @@ INFRA_REPO = REPO_ROOT.parent / "parking-guardian-infra"
 
 
 def test_the_commit_message_names_every_image():
-    assert "backend·frontend·inference·worker" in WORKFLOW
+    assert "backend·frontend·worker" in WORKFLOW
 
 
 def tag_edit_code():
@@ -132,7 +119,7 @@ def tag_edit_code():
     return textwrap.dedent(body)
 
 
-def test_the_tag_edit_program_rewrites_exactly_the_four_images(tmp_path):
+def test_the_tag_edit_program_rewrites_the_three_images(tmp_path):
     """Run the workflow's own tag-editing code against a copy of the real kustomization.yaml."""
     import subprocess
     import sys
@@ -145,7 +132,8 @@ def test_the_tag_edit_program_rewrites_exactly_the_four_images(tmp_path):
     assert done.returncode == 0, done.stderr
     text = (tmp_path / "kustomization.yaml").read_text(encoding="utf-8")
     pairs = dict(re.findall(r"- name: parking-guardian/(\w+)\n\s+newTag: (\S+)", text))
-    assert pairs == {name: '"abc1234"' for name in ("backend", "frontend", "inference", "worker")}   # quoted: numeric hashes break kustomize
+    # quoted: numeric hashes break kustomize. (The config repo may still list a stale `inference` entry until Stage 5 removes it.)
+    assert all(pairs[name] == '"abc1234"' for name in ("backend", "frontend", "worker"))
 
 
 def test_the_tag_edit_program_fails_when_the_worker_entry_is_missing(tmp_path):

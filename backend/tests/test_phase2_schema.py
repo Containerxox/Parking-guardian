@@ -557,18 +557,6 @@ def test_command_may_reference_its_source_job(app):
         assert db.session.get(DeviceCommand, command.command_id).source_job.id == job.id
 
 
-# --- Phase 1 compatibility ----------------------------------------------------------------------
-
-def test_phase1_sync_upload_still_works_and_writes_no_phase2_rows(app, upload, client, auth):
-    response = upload(GANGNAM)
-    assert response.status_code == 201, response.get_json()
-    with app.app_context():
-        for model in (DetectionJob, DetectionResult, DeviceSession, DeviceCommand):
-            assert db.session.scalars(select(model)).first() is None
-        assert _machine(GANGNAM).current_session_id is None
-    assert client.get(f"{API}/violations", headers=auth("kim@a.com")).get_json()["items"]
-
-
 # --- PostgreSQL-only details ---------------------------------------------------------------------
 
 def _is_postgres(app) -> bool:

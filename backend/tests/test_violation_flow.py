@@ -36,9 +36,9 @@ def test_login_me_refresh_logout(client):
 
 def test_device_needs_a_valid_key(client):
     files = {"file": (io.BytesIO(JPEG_BYTES), "violation.jpg")}
-    assert client.post(f"{API}/device/detections", data=files, content_type="multipart/form-data").status_code == 401
+    assert client.post(f"{API}/device/detection-jobs", data=files, content_type="multipart/form-data").status_code == 401
     files = {"file": (io.BytesIO(JPEG_BYTES), "violation.jpg")}
-    response = client.post(f"{API}/device/detections", data=files, content_type="multipart/form-data",
+    response = client.post(f"{API}/device/detection-jobs", data=files, content_type="multipart/form-data",
                            headers={"X-Device-Key": "pgk_wrong"})
     assert response.status_code == 401
 
@@ -53,13 +53,14 @@ def test_permitted_or_empty_space_stores_nothing(client, auth, upload):
 
 
 def test_only_admins_assigned_to_the_lot_are_notified(client, auth, upload):
-    response = upload(GANGNAM, zone_name="A-02", detected_at="2026-10-01 21:03:00")
+    response = upload(GANGNAM, detected_at="2026-10-01 21:03:00")
     assert response.status_code == 201
     violation_id = response.get_json()["violation_id"]
 
     kim = _unread(client, auth, "kim@a.com")
     assert kim["unread_count"] == 1 and kim["items"][0]["violation_id"] == violation_id
-    assert kim["items"][0]["zone_name"] == "A-02"
+    # Phase 2 devices do not name a zone: the violation gets the machine's own zone
+    assert kim["items"][0]["zone_name"] == "A-01"
     for email in ("lee@a.com", "park@a.com", "choi@b.com"):
         assert _unread(client, auth, email)["unread_count"] == 0, email
 
@@ -154,18 +155,6 @@ def test_image_failure_keeps_the_violation(app, client, auth, upload, monkeypatc
     assert detail["image_status"] == "FAILED" and detail["has_image"] is False
     assert detail["status"] == "NOTIFIED"  # notification still went out
     assert "IMAGE_UPLOAD_FAILED" in [h["action"] for h in detail["history"]]
-
-
-def test_inference_failure_returns_503_and_stores_nothing(app, client, auth, upload, monkeypatch):
-    from app.adapters.inference import InferenceError
-
-    def boom(image_bytes, filename=""):
-        raise InferenceError("model not loaded")
-
-    monkeypatch.setattr(app.extensions["pg_inference"], "analyze", boom)
-    response = upload(GANGNAM)
-    assert response.status_code == 503 and response.get_json()["error"]["code"] == "inference_unavailable"
-    assert client.get(f"{API}/violations", headers=auth("kim@a.com")).get_json()["total"] == 0
 
 
 def test_super_admin_manages_companies_and_admins(client, auth):

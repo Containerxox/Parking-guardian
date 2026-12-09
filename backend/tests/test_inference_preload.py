@@ -100,10 +100,12 @@ def test_preload_on_an_already_loaded_model_does_not_load_again():
     assert "load" not in model.events and report["attempts"] == 1
 
 
-def test_mock_and_http_inference_have_nothing_to_load():
+def test_mock_and_no_inference_have_nothing_to_load():
+    from app.adapters.inference import InferenceError, NoInference
     assert MockInference().preload() == {}
-    from app.adapters.inference import HttpInference
-    assert HttpInference("http://inference:8000").preload() == {}
+    assert NoInference().preload() == {}
+    with pytest.raises(InferenceError):   # a process built with INFERENCE_BACKEND=none must never judge a photo
+        NoInference().analyze(b"jpeg-bytes", "x.jpg")
 
 
 def test_the_throwaway_forward_pass_uses_a_blank_image_and_both_models(monkeypatch):

@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.join(ROOT, "device"))
 from outbox import OutboxItem  # noqa: E402
 from pi_client import post_job  # noqa: E402
 
-COMPOSE = ["docker", "compose", "-f", os.path.join(ROOT, "docker-compose.phase2.yml")]
+COMPOSE = ["docker", "compose", "-f", os.path.join(ROOT, "docker-compose.yml")]
 API = "http://127.0.0.1:15000/api/v1"
 KEY = "pgk_dev_rpi-a-gangnam-01"
 DSN = "postgresql://parking:phase2_local_only@127.0.0.1:15432/pg_phase2"
