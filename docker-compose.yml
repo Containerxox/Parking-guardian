@@ -142,12 +142,34 @@ services:
     command: ["flask", "judge-worker"]
     environment:
       <<: *app-env
-      INFERENCE_BACKEND: yolo
+      # yolo = PyTorch (default). WORKER_INFERENCE_BACKEND=onnx docker compose up -d worker runs the same image with ONNX Runtime
+      # (models in ./backend/models/onnx, made by benchmarks/onnx). Anything else is an error at start-up.
+      INFERENCE_BACKEND: ${WORKER_INFERENCE_BACKEND:-yolo}
     volumes:
       # Model weights are not in the image (412 MB, not in Git).
       - ./backend/models:/models:ro
     # Same value as terminationGracePeriodSeconds in the Kubernetes manifest (= SQS visibility timeout 60 s >= lease 55 s). On SIGTERM the worker
     # finishes the message in hand, takes no new one and exits 0; an idle worker leaves after its 20-second long poll at the latest.
+    stop_grace_period: 60s
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # The Worker without torch and YOLOv5, ONNX Runtime only. Not started by a plain `docker compose up`:
+  #   docker compose --profile onnx up -d --build worker-onnx      (stop `worker` first so two Workers do not share the queue)
+  worker-onnx:
+    profiles: ["onnx"]
+    image: pg-phase2-worker-onnx
+    build:
+      context: ./backend
+      target: worker-onnx
+    command: ["flask", "judge-worker"]
+    environment:
+      <<: *app-env
+      INFERENCE_BACKEND: onnx
+    volumes:
+      - ./backend/models:/models:ro
     stop_grace_period: 60s
     depends_on:
       api:
