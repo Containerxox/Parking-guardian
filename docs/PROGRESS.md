@@ -1,0 +1,228 @@
+# 재설계 진행 상황 (PROGRESS)
+
+마지막 갱신: 2026-12-09 (Stage 2 구현·검증 완료)
+
+## 현재 위치
+
+- **Stage 2 (CRA → Vite)**: **구현·추가 검증 완료**(아래 "Stage 2 후속" 절), 브랜치 `redesign/stage2`(stage1에서 분기). 아래 "Stage 2 결과" 절 참조. develop/main 병합 안 함. AWS 변경·배포 없음. Stage 3은 시작하지 않음.
+
+- **Stage 0**: 완료.
+- **Stage 1 (Phase 2 중심 정리)**: **완료.** 작업 브랜치 `redesign/stage1`(`08f09cf`)을 origin에 push함. 태그 6개 push함. **main·develop 병합은 보류**(사용자 결정).
+- **다음**: Stage 2(Vite)는 별도 승인 후 진행. AWS 리소스 생성·배포는 하지 않음.
+- AWS / Terraform / 배포: 손대지 않음.
+
+## 완료
+
+| 날짜 | 작업 | 결과·근거 |
+|---|---|---|
+| 2026-12-09 | 3개 Repo 읽기 전용 분석, AWS 읽기 전용 조회 | `REDESIGN_PLAN.md` §0~1 |
+| 2026-12-09 | 재설계 계획 승인, 결정 R-001·R-002, D1·D3·D5 | `DECISIONS.md` |
+| 2026-12-09 | Stage 1 구현·검증, 커밋, 태그·브랜치 push | 아래 |
+
+## Git 결과
+
+### 태그 (3개 Repo, 원격에 push 완료)
+
+| 태그 | App | Infra | Config |
+|---|---|---|---|
+| `phase1-final` | `9ffe18c` | `6ed31da` | `5903f87` |
+| `phase2-final` | `0dae7cf` | `ec087e6` | `f0c72c3` |
+
+### 커밋 (App, `redesign/stage1`, `0dae7cf` 이후 6개, 70개 파일 +867 / −4,955줄)
+
+| 해시 | 목적 |
+|---|---|
+| `02e478e` | Phase 1(HTTP 추론 서비스, 동기 감지 API)과 Prototype 이미지 제거. Dockerfile(api/worker)·Compose·CI 3개 이미지, `INFERENCE_BACKEND=none`, `upload` 픽스처 Phase 2 경로화 |
+| `27704fb` | 장비 클라이언트를 비동기 프로토콜 하나로 정리 (`EventModeRunner`·interval·sync·`--zone`·`--interactive` 제거) |
+| `b274ede` | `record_verdict`의 `commit=True` 경로와 `zone_name` 인자 제거 + 구역 경계 테스트 5개 |
+| `1ed0124` | 삭제한 테스트 감사에서 나온 검증 보강 7개 (readyz DB 장애·none, build_inference, 장비 점유 규칙 4) |
+| `4c534cd` | README·코드 주석을 Phase 2 기준으로 정리 |
+| `08f09cf` | `effects_race` 초기화 경합 수정, `faults3.py`를 F6 전용으로 축소 |
+
+- 커밋 분리 결과가 분리 전 검증 트리와 **동일**함(트리 해시 `392e0f6` 일치).
+- 중간 커밋도 확인: `02e478e`(백엔드 435 통과·30 건너뜀, 장비 97 통과), `b274ede`(백엔드 440 통과·30 건너뜀, 장비 90 통과). 나머지 중간 커밋은 개별 실행하지 않음.
+- origin의 `develop`·`main`은 `0dae7cf` 그대로. 현재 로컬 `redesign/stage1`은 origin을 추적함.
+
+### GitHub Actions 확인
+- 워크플로는 App 저장소의 `build-push.yml` 하나뿐(Infra·Config에는 없음). 트리거는 `develop`/`main` 브랜치 push(+경로)와 수동 실행. 태그·다른 브랜치·PR은 실행되지 않음.
+- push 후 공개 API로 확인: 마지막 실행이 2026-11-05이고 이번 push로 시작된 실행은 없음.
+- **병합 주의**: `develop`/`main`에 병합·push하면 이 워크플로가 옛 계정의 `vars.AWS_ROLE_ARN`으로 ECR push를 시도하고 Config 저장소 `main`의 이미지 태그를 갱신한다(Argo CD가 있으면 배포로 이어질 수 있음). 신규 계정 OIDC·변수 정리(Stage 6) 전에는 병합하지 않는다.
+
+## 테스트 결과 (정리 후 최종 트리, 커밋 HEAD `08f09cf`)
+
+| 대상 | 기준선 (재설계 전) | 최종 | 차이 |
+|---|---|---|---|
+| backend SQLite | 584 통과, 30 건너뜀 | **443 통과, 30 건너뜀** | |
+| backend PostgreSQL 16 | 614 통과, 0 건너뜀 | **473 통과, 0 건너뜀** | |
+| device | 97 통과 | **94 통과** | |
+
+- PostgreSQL 차이: 614 → 473. 삭제한 Phase 1 테스트 149개를 빼고, 구역 5 + readyz 2 + build_inference 1 = 8개를 더한 값과 맞음(614 − 149 + 8 = 473).
+- 장비 차이: 97 → 94. 동기 이벤트 모드 테스트 7개 삭제, 설정 테스트 1개는 이동, 비동기 점유 규칙 테스트 4개 추가(97 − 7 + 4 = 94).
+- 건너뛴 30개는 기준선과 같은 PostgreSQL 전용·마이그레이션 테스트(SQLite 실행 시).
+
+## 통합 검증 (Docker Compose, 에뮬레이터)
+
+| 시나리오 | 결과 |
+|---|---|
+| F1 중복 event_id | 통과 |
+| F2 API 중단 후 재시도 | 통과 |
+| F3 큐 장애 → Relay 재발행 | 통과 |
+| F4 Worker 정지 후 재개 | 통과 |
+| F5 순서 역전·세션 변경·left | 통과 |
+| F6 Worker 강제 종료 (`faults3.py`) | 통과 (62초 뒤 복구, claim_attempt 2, 결과 1건) |
+| F7 S3 단절 → DLQ → 재처리 (`faults3b.py`) | 통과 (재처리 160초) |
+| F8 장비 Outbox 포화 | 통과 |
+| F9 effects 동시 실행 | 통과 (수정 후 36라운드, 모두 UPLOADED·중복 없음) |
+| `recovery.py` RA~RF | 통과 (메시지 유실 복구, Worker 사망, DLQ 메시지 소실, inbox 삭제 → rejected, Relay 3개 동시 복구, 임계값 안쪽 유지) |
+| `shutdown.py` W1~W7 | 통과 (선로딩, 유휴 종료 0, 처리 중 SIGTERM, SIGKILL 61초 뒤 인계, 로딩 중 종료, 로딩 실패, Relay 종료) |
+| `latency.py` | 통과 (정상 중앙값 424ms, SQS 단절 중 202 수락, 복구 후 3건 done) |
+| PC 시뮬레이터(async, 실제 YOLO26s) | 통과, 빈 볼륨에서 새로 기동한 스택에서도 통과 |
+| 이미지 빌드·기동 | api 343MB(압축 전), worker 2.89GB, frontend 92.8MB. 빈 볼륨 기동 후 api healthy, nginx→API 200, Alembic head `b7d3f1a9c5e2`, 테스트용 DB 2개 생성 |
+
+- 수치는 이 PC·에뮬레이터 기준이며 실제 AWS 값이 아님(SQS FIFO 5분 중복 제거, DLQ 보존, 가시성 등은 AWS에서 확인 필요).
+
+## 조사 결과
+
+### effects_race의 `image=FAILED` (원인 확인, 앱 결함 아님)
+- 현상: 첫 실행 0라운드에서 `image=FAILED effects=done`이 한 번 관찰됨(알림·이력·증거 객체 중복 없음).
+- 원인: 시험 스크립트가 라운드 초기화를 두 문장으로 나눠 실행(`effects_status='pending'` → `image_status='FAILED'`). Relay는 `updated_at`이 5분 넘은 `pending` 효과를 2초마다 직접 재처리하므로, 두 문장 사이(측정값 약 30ms)에 끼어들어 효과를 `done`으로 끝내면 뒤따르는 `FAILED`를 고칠 주체가 없다.
+- 재현: 두 문장 사이를 4초로 넓히면 `FAILED`가 재현되고, 간격 없이 붙이면 `UPLOADED`. 첫 실행에서만 나온 것은 그때만 작업의 `updated_at`이 5분 넘게 오래됐기 때문(처리되면 갱신됨).
+- 조치: 초기화 순서를 바꿔 `pending`을 마지막에 쓰도록 수정(`08f09cf`). 오래된 작업 상태로 6회(36라운드) 모두 `UPLOADED`.
+- 한계: 앱 쪽에서는 "`pending`이 아닌 효과는 건드리지 않는다"는 의도된 동작이며 바꾸지 않음. 실제 운영에서 사람이 `image_status`를 직접 되돌리는 일은 없음.
+
+### shutdown.py W4 첫 실패 (원인 확인, 시험 상태 오염)
+- `recovery.py` RF가 만든 의도된 잔여 작업(`published_at` 23시간 전, `queued`)이 같은 장비의 FIFO 그룹에서 W4의 새 작업 앞에 남아 있어, Worker가 W4 작업을 집지 못해 시간 초과. 잔여 행을 지우고 재실행하면 W1~W7 모두 통과. 코드 변경과 무관.
+- 스크립트를 연달아 실행할 때는 `recovery.py` 뒤에 `shutdown.py`를 바로 돌리면 안 됨(별도 정리 필요). 스크립트는 고치지 않음.
+
+### 삭제한 테스트 감사
+- 삭제한 8개 파일·개별 테스트를 이름 단위로 대조. 비어 있던 3군데(readyz DB 장애, build_inference 선택, 비동기 장비 점유 규칙)는 `1ed0124`에서 보강. Phase 1 전용(HttpInference, 추론 서비스, 동기 API 응답, 비교 도구)은 해당 없음. 나머지는 이미 Phase 2 테스트가 있음(Worker 추론 실패 재전달·DLQ, 출차 전 확정 취소 `test_leaving_before_the_confirm_drops_and_acks_it`, 허가 차량 무기록).
+- `InferenceResult.to_dict`는 호출처가 없어 제거함.
+
+### 구역 변경 확인 (사용자 요청)
+- 구역은 사건이 만들어지는 순간(Worker가 확정 사진을 판정할 때)의 장비 등록 상태로 정해진다. 접수 후 판정 전에 구역을 옮기면 판정 시점 구역이 쓰인다.
+- 이미 열린 사건은 이후 구역을 옮겨도 원래 구역 유지. 구역 없음/2개 이상이면 구역 없이 기록. 구역 행 삭제 시 `ON DELETE SET NULL`로 사건 유지. 5개 테스트로 고정(`b274ede`).
+- 한계(변경하지 않음): 카메라를 다른 구역으로 옮긴 뒤에도 이미 열린 사건의 구역은 갱신되지 않음.
+
+## 미해결 사항 / 한계
+
+- **Config 저장소**: `kustomization.yaml`의 inference `images:` 항목은 Stage 5에서 정리(사용자 결정). CI는 이제 3줄만 갱신하므로 그 줄은 낡은 값으로 남는다(렌더에는 영향 없음, Phase 1 삭제 패치가 inference를 제거).
+- **Infra**: ECR `inference`, inference Pod Identity 역할, `check-phase1-plan.py`, `Phase="1"` 태그는 Stage 4에서 정리.
+- **병합 보류**: `redesign/stage1` → `develop`/`main` 병합은 하지 않음(위 "병합 주의").
+- **미해결 없음(조사 완료)**: effects_race `FAILED` — 원인 확인됨.
+- **남은 Phase 1 흔적**: `AI_FINAL_DESIGN.md`(과거 설계 기록, 의도적으로 유지). `observed_at`·`previous_signal_at`의 기본값 경로는 `test_observed_at`이 쓰므로 유지.
+- 코드 변경으로 이 PC에서만 검증한 것: 실제 AWS(SQS FIFO 중복 제거 5분, DLQ 보존 4일, 가시성·리스 타이밍, S3 조건부 PUT)는 Stage 9에서 확인.
+- `PG_CONFIRM_DELAY`는 로그에만 쓰이는 설정(재촬영 시각은 서버 명령의 `due_at`). 제거 여부는 미결정.
+- Dockerfile api 단계 `CMD`가 셸 형식이라 `JSONArgsRecommended` 경고(원래부터).
+- 이전 개발용 Docker 볼륨 `parking-guardian_pgdata`, `parking-guardian_backend_storage`는 **삭제하지 않음**(사용자 지시). 컨테이너 `parking-guardian-db-1`은 정지 상태.
+
+## 실행하지 않은 것
+
+- 중간 커밋 4개(`27704fb`, `1ed0124`, `4c534cd`, `08f09cf`)의 개별 전체 테스트(최종 HEAD와 `02e478e`, `b274ede`만 실행).
+- GitHub UI에서의 Actions 목록 확인(공개 API로만 확인).
+
+## 다음 작업
+
+1. Stage 2(CRA → Vite): **별도 승인 후** 세부 계획부터 보고.
+2. 미결 결정: D2(Dev/Prod 분리 방식), D4(도메인), D6~D9, 신규 Free plan 계정의 CLI 프로필 구성(D1은 계정 결정만 완료).
+3. `redesign/stage1` 병합 시점은 Stage 6(CI/OIDC 재설계) 이후로 사용자와 결정.
+
+## 알려진 문서·코드 불일치
+
+- `docs/PHASE2_HANDOFF.md`의 "미커밋" 서술 → 실제로는 커밋됨.
+- Config README "Worker KEDA 2/3" → 실제 패치는 2/2/2 고정.
+- 이전 분석의 "Worker는 torch 스레드를 설정하지 않는다" 추정은 일부 틀림: Worker도 `TORCH_NUM_THREADS`(기본 0 = 미설정)를 적용한다. `OMP_NUM_THREADS`는 설정하지 않는다.
+
+
+---
+
+## Stage 2 결과 (CRA → Vite, 2026-12-09)
+
+상세 측정·원본: `docs/measurements/stage2/RESULTS.md` (계획: `docs/STAGE2_DETAIL.md`)
+
+### 커밋 (App, `redesign/stage2`, `08f09cf` 이후)
+| 해시 | 목적 |
+|---|---|
+| `9a5b231` | JSX 포함 파일 26개 `.js`→`.jsx` 개명(내용 변경 0, 100% rename). 순수 로직 4개는 `.js` 유지 |
+| `0e899e9` | react-scripts → Vite 8.4.2 + plugin-react 6.3.1. `index.html` 이동, `import.meta.env.VITE_API_BASE`(기본 `/api/v1`), 개발 서버 3000 + `/api` proxy, eslintConfig·browserslist 제거, web-vitals·testing-library 제거 |
+| `13d8ed0` | Dockerfile(`dist`, 빌드 인자 제거), nginx 캐시 `/static/`→`/assets/` |
+| `354f3e9` | ESLint 9 flat config + `lint` 스크립트 |
+| `50b5025` | README 실행 방법 갱신 |
+
+### 사용자 승인 사항 반영
+| 항목 | 결과 |
+|---|---|
+| A 브랜치 | `redesign/stage2` 분기 |
+| B JSX | `.jsx` 개명 (별도 커밋) |
+| C API 기본값 | `/api/v1`로 변경, dev proxy 3000→5000 (`DEV_PROXY_TARGET`으로 변경 가능), Host 유지 |
+| D Vitest | 보류(테스트 추가 안 함) |
+| E 제거 | web-vitals 제거, testing-library 4개 제거(테스트 없음) |
+| F Config nginx | **변경 안 함. Stage 5 필수 작업으로 기록** (아래) |
+| G browserslist·소스맵 | 제거·미생성. 범위 차이는 RESULTS.md §7 |
+| 로직 변경 금지 | `src/api/client.js` 환경변수 한 줄 외 로직 파일 변경 0 (아래 확인) |
+
+### 검증 결과
+| 항목 | 결과 |
+|---|---|
+| 로컬 `npm ci`, `build`, `dev`, `lint` | 통과 (Node 22.15.0) |
+| Docker 이미지 빌드 (`node:22-alpine`) | 통과, 빌드 인자 없이 `/api/v1`로 동작 |
+| 깨끗한 `node:22-alpine` 컨테이너에서 `git archive`한 트리를 `npm ci && lint && build` | 통과 (CI 대리 검증) |
+| 실제 GitHub Actions | **실행 안 함**(옛 AWS 역할로 ECR push·Config 갱신 위험) |
+| 회귀 체크리스트 19개 (Playwright, 로그인·실패·세션 복구·401→refresh→재시도·로그아웃·이미지·딥링크 새로고침·권한·운영자 화면) | CRA+nginx 19/19, Vite dev+proxy 19/19, Vite+nginx 19/19 |
+| nginx 헤더 | `/assets/*` 1년 immutable, `index.html` no-cache, SPA fallback 200, 없는 asset 404 |
+| CRA 잔재 검색 | 소스·설정에 `react-scripts`, `REACT_APP_*`, `PUBLIC_URL`, `process.env` 0건. 예외: `public/manifest.json`의 샘플 이름 |
+| 빌드 시간 | 로컬 재빌드 25.8~28.2초 → 2.1~2.6초, `npm ci` 128.5→45.4초, `docker build --no-cache` 148.4→17.5초 |
+| 번들 | JS 296.0→275.3 KB(gzip 86.3→82.7 KB), CSS 16.5→15.8 KB, 빌드 폴더 2,028→508 KB(소스맵 제외) |
+| npm audit | 94건(critical 4, high 38) → 2건(high 2, react-router). 강제 수정 안 함 |
+| backend·device 테스트 | 변경 없음 → 재실행 안 함(범위 밖) |
+
+### 미해결·한계
+1. (해결: 후속 절) **`public/manifest.json`에 CRA 샘플 이름**(`Create React App Sample`, `React App`)이 남음. 사용자에게 보이는 PWA 이름이라 임의로 바꾸지 않음 → 결정 필요.
+2. **Config `apps/parking-guardian/nginx.conf`의 `/static/` → `/assets/` 변경은 Stage 5 필수.** 이미지 배포(Stage 5~6) **전에** 반드시 반영. 안 하면 쿠버네티스에서 해시 파일의 장기 캐시가 빠짐(기능은 정상). `REDESIGN_PLAN.md` Stage 5에도 추가함.
+3. react-router/react-router-dom audit high 2건(7.8.2). `npm update`로 7.18.7까지 올라가면 해소 예상이나 미적용. SPA에서 실제 영향 여부 미확인.
+4. ESLint 9.39.5는 npm이 "지원 종료" 경고를 냄(eslint-plugin-react peer 때문에 10 미사용). 플러그인이 10을 지원하면 올림.
+5. 토큰 만료는 서버 JWT 만료가 아니라 클라이언트에 401을 주입해서 시험. 쓰기 동작(메모·확인·해결·생성 폼), 모바일, Firefox/Safari 미시험. 사람 직접 클릭 검증 없음.
+6. browserslist 제거로 Chrome 109~110, iOS Safari 16.3 이하는 지원 대상에서 빠짐. 구형 브라우저 동작은 확인하지 못함.
+7. 로컬 에뮬레이터(Moto)가 메모리 저장소여서 Compose 재기동 때 증거 사진이 사라짐 → 시험 전 위반 #1 사진을 복사해 복구함(AWS 아님).
+8. Compose 스택(`pg-phase2`)을 켜 둔 상태로 남김(정리 필요 시 `docker compose down`). 이전 개발용 볼륨은 건드리지 않음.
+9. `vite.config.js` 개발 서버는 `localhost`(IPv6 `::1`)에만 바인딩되어 `127.0.0.1:3000`으로는 접속되지 않음(`localhost:3000` 사용).
+
+### 다음
+- 사용자 검토 후 `redesign/stage2` 병합 여부 결정(**Stage 6 전에는 develop/main 병합·push 금지**).
+- Stage 3a(ONNX 변환)는 승인 후 시작.
+
+
+---
+
+## Stage 2 후속 (2026-12-09, 사용자 검토 후 마무리)
+
+상세: `docs/measurements/stage2/RESULTS.md` §9. 스크립트: `integration/frontend/`(Git 추적).
+
+| 요청 | 결과 |
+|---|---|
+| manifest.json 이름 | `name`, `short_name`을 `Parking Guardian`으로 변경. 소스에서 CRA 샘플 문자열 0건 |
+| 실제 토큰 만료·갱신 | 서버를 `ACCESS_TOKEN_MINUTES=1`로 띄우고 70초 대기: 화면이 스스로 부르는 알림 조회가 401 → `POST /auth/refresh` 200 → 재시도 200, 로그아웃 없이 유지 (`expiry.js`, Chromium). 시험 뒤 API를 원래 설정으로 복구 |
+| 쓰기 기능 | 위반 확인(acknowledge), 처리 완료+메모, 처리 이력에서 메모 표시, 운영자 상태 복구(사유 없으면 거부 → 입력하면 성공), 회사·관리자·주차장·구역·장비 등록(API Key 한 번 표시), 새 관리자 로그인: **9개 항목 × 5개 환경 모두 통과** (`writes.js`) |
+| 브라우저·모바일 | 읽기 회귀 20개(`regress.js`) 5개 환경 통과: Chromium, Firefox, WebKit(Safari 엔진), iPhone 13 에뮬레이션(WebKit), Pixel 7 에뮬레이션(Chromium). 모바일 가로 넘침 없음, 화면 캡처 육안 확인 |
+| react-router 취약점 | 영향 분석 완료(아래). 업데이트는 **적용하지 않음**, 7.18.7로 올리는 방법과 임시 복사본 검증 결과만 기록 |
+| ESLint | 기술 부채 TD-001로 기록(`DECISIONS.md`) |
+| localhost vs 127.0.0.1 | 원인 확인: Vite가 `::1`에만 바인딩(`DECISIONS.md` R-004) |
+| Git 관리 | `PROGRESS.md`, `DECISIONS.md`, `STAGE2_DETAIL.md`, `RESULTS.md`, `integration/frontend/` 스크립트를 추적. 민감정보 검사 후 커밋 (D5 갱신) |
+| Compose 종료 | `docker compose down`(볼륨 유지) |
+
+### react-router 영향 범위 (npm audit high 2건 = react-router, react-router-dom)
+- 설치 7.8.2. audit 권고 18개 중 앱에 해당 가능한 것과 아닌 것을 GitHub Advisory 본문과 코드 사용처로 분류했다(권고 본문은 2026-12-09에 GitHub 공개 API로 확인).
+- 이 앱은 **Declarative Mode**만 쓴다: `BrowserRouter`, `Routes`, `Route`, `Navigate`, `Link`, `NavLink`, `useNavigate`, `useParams`, `useLocation`. `createBrowserRouter`·loader·action·`redirect()`·SSR·RSC·`ScrollRestoration`은 쓰지 않는다(`grep` 확인).
+- **해당 없음(Framework/Data/SSR/RSC 전용)**: turbo-stream 역직렬화·RCE, `__manifest`·single-fetch DoS, Action CSRF, SSR hydration, `meta()`/`<Meta>` XSS, prerender redirect, RSC redirect, 로더/액션의 `redirect()` 열린 리다이렉트·XSS 등. 해당 권고 본문에 "Declarative Mode에는 영향 없음"이라 명시된 것도 있다.
+- **이론상 해당(Declarative에도 영향)**: ① `matchPath`/`matchRoutes` 후행 슬래시 ReDoS(7.18.3에서 수정): 특수하게 만든 URL 경로가 방문자 브라우저 탭의 CPU를 소모. 서버 영향 없음. ② `navigate()`/`<Link>`/`<Navigate>`에 **신뢰할 수 없는 경로**를 넘길 때의 열린 리다이렉트. 이 앱의 모든 이동 대상은 고정 문자열이거나 서버가 준 숫자 ID(`/parking-lots/${id}` 등)이고 URL 쿼리·사용자 입력에서 만든 경로는 없다(코드 확인) → 현재 코드에서 악용 경로를 찾지 못했다.
+- **한계**: 위 분류는 권고 본문과 코드 검색에 근거한 것이며 실제 공격 시험은 하지 않았다.
+- **해결 방법**: `react-router-dom`을 같은 메이저의 7.18.7로 올린다(`npm install react-router-dom@7.18.7`, `npm audit fix --force`는 필요 없음). **적용하지 않고** 임시 복사본(`git archive`한 트리)에서만 시험: `npm ci` 후 설치, `npm audit` 0건, `lint` 통과, `build` 통과(JS 281.6 KB, gzip 85.5 KB, 현재 275.3 KB/82.7 KB), 회귀 20/20 통과. 번들이 약 6 KB 커진다.
+- 결정 대기: 적용 여부(TD-002).
+
+### 미해결·한계 (후속 후)
+1. react-router 7.18.7 적용 여부 미결정(TD-002).
+2. ESLint 9 지원 종료(TD-001), 브라우저 지원 하한(TD-003).
+3. 실제 GitHub Actions 빌드는 실행하지 않음.
+4. 실기기 모바일·실제 Safari는 검증하지 못함: Playwright의 WebKit과 기기 에뮬레이션만 사용(렌더링 엔진은 같지만 iOS 실기기의 브라우저 UI·터치·소프트 키보드 동작은 아님).
+5. 토큰 만료는 Chromium에서만 실제 만료를 시험. refresh 쿠키 자체가 만료되는 경우는 시험하지 않음.
+6. 시험 데이터: 위반 #1·#2의 상태를 시험 전마다 SQL로 `NOTIFIED`로 되돌려 확인 시험을 반복했고(로컬 에뮬레이터 DB), 시험이 만든 회사·관리자·주차장·구역·장비는 지우지 않았다. 볼륨은 유지.
+7. `writes.js`와 `regress.js`는 DOM 구조(클래스 이름)에 의존하므로 화면을 바꾸면 고쳐야 할 수 있다.

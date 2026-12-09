@@ -4,8 +4,17 @@ CLAUDE.md
 prd.md
 roadmap.md
 
-# docs: 전부 로컬 전용. 예외 없이 Git 에 올리지 않는다.
-docs/
+# docs: 기본은 로컬 전용. 민감정보(계정 ID, ARN, 도메인, 토큰, 개인정보)가 없는 아래 문서만 사용자 결정(2026-12-09)으로 Git 에 올린다.
+# 새 파일을 예외에 추가할 때는 위 항목을 검사한 뒤 추가한다.
+docs/*
+!docs/PROGRESS.md
+!docs/DECISIONS.md
+!docs/STAGE2_DETAIL.md
+!docs/measurements/
+docs/measurements/*
+!docs/measurements/stage2/
+docs/measurements/stage2/*
+!docs/measurements/stage2/RESULTS.md
 
 # 작업 과정에서 만든 중간 문서 (로컬 전용): 대체된 AI 설계 초안
 AI_SYSTEM_DESIGN.md
