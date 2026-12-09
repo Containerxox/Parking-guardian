@@ -80,7 +80,7 @@ Prototype과 Phase 1 코드는 이 브랜치에서 제거했습니다. 필요하
 
 | 분류 | 기술 |
 |---|---|
-| Frontend | React 19, React Router 7, Create React App, nginx(컨테이너 서빙) |
+| Frontend | React 19, React Router 7, Vite 8, nginx(컨테이너 서빙) |
 | Backend | Python 3.12, Flask 3, Flask-SQLAlchemy, SQLAlchemy 2, Alembic(Flask-Migrate), PyJWT, bcrypt, gunicorn |
 | AI | YOLOv5(PyTorch CPU). 앞유리 탐지 모델 + 스티커 탐지 모델 2단계 판정 |
 | Database | PostgreSQL 16(Docker Compose, AWS RDS). 로컬 단독 실행은 SQLite |
@@ -183,8 +183,10 @@ python wsgi.py                         # http://127.0.0.1:5000
 # Frontend (다른 터미널)
 cd frontend
 npm install
-npm start                              # http://localhost:3000
+npm run dev                            # http://localhost:3000 (Vite. /api 는 http://localhost:5000 으로 proxy)
 ```
+
+Vite 개발 서버는 화면의 API 주소 `/api/v1`을 백엔드로 넘겨 줍니다. 백엔드가 다른 주소에 있으면 실행 전에 `$env:DEV_PROXY_TARGET = "http://127.0.0.1:15000"`처럼 지정합니다. `npm run build`는 `frontend/dist`를, `npm run lint`는 ESLint를 실행합니다.
 
 데모 계정은 `super@pg.local`(운영자), `kim@a.com`, `lee@a.com`, `park@a.com`, `choi@b.com`(회사 관리자)입니다. 비밀번호는 `SEED_ADMIN_PASSWORD`로 정하거나, 비우면 로컬 전용 기본값이 쓰입니다.
 
