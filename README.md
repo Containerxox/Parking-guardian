@@ -186,7 +186,7 @@ npm install
 npm run dev                            # http://localhost:3000 (Vite. /api 는 http://localhost:5000 으로 proxy)
 ```
 
-Vite 개발 서버는 화면의 API 주소 `/api/v1`을 백엔드로 넘겨 줍니다. 백엔드가 다른 주소에 있으면 실행 전에 `$env:DEV_PROXY_TARGET = "http://127.0.0.1:15000"`처럼 지정합니다. `npm run build`는 `frontend/dist`를, `npm run lint`는 ESLint를 실행합니다.
+Vite 개발 서버는 화면의 API 주소 `/api/v1`을 백엔드로 넘겨 줍니다. 백엔드가 다른 주소에 있으면 실행 전에 `$env:DEV_PROXY_TARGET = "http://127.0.0.1:15000"`처럼 지정합니다. `npm run build`는 `frontend/dist`를, `npm run lint`는 ESLint를 실행합니다. 개발 서버는 `localhost`(IPv6 `::1`)에만 바인딩되어 `http://127.0.0.1:3000`으로는 열리지 않으므로 `http://localhost:3000`을 쓰세요(IPv4가 필요하면 `npm run dev -- --host 127.0.0.1`). 브라우저 회귀 점검은 `integration/frontend/README.md`를 참고하세요.
 
 데모 계정은 `super@pg.local`(운영자), `kim@a.com`, `lee@a.com`, `park@a.com`, `choi@b.com`(회사 관리자)입니다. 비밀번호는 `SEED_ADMIN_PASSWORD`로 정하거나, 비우면 로컬 전용 기본값이 쓰입니다.
 

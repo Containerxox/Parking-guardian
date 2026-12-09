@@ -1,0 +1,7 @@
+{
+  "name": "pg-frontend-regression",
+  "private": true,
+  "description": "프런트엔드 회귀 점검(Playwright). 앱 의존성과 분리되어 있다.",
+  "scripts": { "install-browsers": "playwright install chromium firefox webkit" },
+  "devDependencies": { "playwright": "^1.65.0" }
+}
