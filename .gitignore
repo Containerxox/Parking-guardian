@@ -29,6 +29,10 @@ yolov5/
 __pycache__/
 .pytest_cache/
 
+# ONNX 변환 결과(큰 바이너리). 변환 조건·해시는 benchmarks/onnx/manifest.json 에 기록한다.
+backend/models/onnx/
+*.onnx
+
 # Device-side detector weights (downloaded/exported on the machine, like backend/models)
 device/*.pt
 device/*_ncnn_model/
