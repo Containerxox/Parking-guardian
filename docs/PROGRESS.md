@@ -4,7 +4,7 @@
 
 ## 현재 위치
 
-- **Stage 2 (CRA → Vite)**: **구현·추가 검증 완료**(아래 "Stage 2 후속" 절), 브랜치 `redesign/stage2`(stage1에서 분기). 아래 "Stage 2 결과" 절 참조. develop/main 병합 안 함. AWS 변경·배포 없음. Stage 3은 시작하지 않음.
+- **Stage 2 (CRA → Vite)**: **완료(사용자 승인 2026-12-09)**. react-router-dom 7.18.7 적용 포함(아래 "Stage 2 후속" 절), 브랜치 `redesign/stage2`(stage1에서 분기). 아래 "Stage 2 결과" 절 참조. develop/main 병합 안 함. AWS 변경·배포 없음. Stage 3은 시작하지 않음.
 
 - **Stage 0**: 완료.
 - **Stage 1 (Phase 2 중심 정리)**: **완료.** 작업 브랜치 `redesign/stage1`(`08f09cf`)을 origin에 push함. 태그 6개 push함. **main·develop 병합은 보류**(사용자 결정).
@@ -226,3 +226,13 @@
 5. 토큰 만료는 Chromium에서만 실제 만료를 시험. refresh 쿠키 자체가 만료되는 경우는 시험하지 않음.
 6. 시험 데이터: 위반 #1·#2의 상태를 시험 전마다 SQL로 `NOTIFIED`로 되돌려 확인 시험을 반복했고(로컬 에뮬레이터 DB), 시험이 만든 회사·관리자·주차장·구역·장비는 지우지 않았다. 볼륨은 유지.
 7. `writes.js`와 `regress.js`는 DOM 구조(클래스 이름)에 의존하므로 화면을 바꾸면 고쳐야 할 수 있다.
+
+
+---
+
+## Stage 2 최종: react-router-dom 7.18.7 적용 (2026-12-09)
+- 커밋 `fix`: `react-router-dom` 7.8.2 → 7.18.7(같은 메이저, `react-router` 동반). `npm audit fix --force`는 쓰지 않고 `npm install react-router-dom@7.18.7`만 실행.
+- 결과: `npm audit` **0건**(이전 high 2건), `npm run lint` 통과, `npm run build` 통과(JS 281.57 KB / gzip 85.49 KB, 이전 275.3 / 82.7 KB).
+- 새 이미지로 Compose 기동 후: 읽기 회귀 Chromium 20/20, WebKit 20/20, Firefox 20/20, 쓰기 9/9(Chromium), 실제 토큰 만료(401 → refresh 200 → 재시도 200) 통과. 시험 후 API 설정 복구.
+- 주의: Firefox 읽기 회귀가 **첫 실행에서 로그인 단계부터 실패**(로그인 후 `/`에 머무름, refresh 401)했고 **재실행에서 20/20 통과**. API를 방금 재기동한 직후였으나 원인은 확인하지 못했다(실패 당시 서버 로그가 재기동으로 사라짐). 재현되면 조사 필요.
+- 시험 준비: Compose 재기동 시 Moto(S3 에뮬레이터)가 비어 위반 사진이 사라져 있어 위반 #1·#2 사진을 샘플로 다시 넣고 위반 상태를 SQL로 `NOTIFIED`로 되돌렸다(로컬 에뮬레이터 DB).

@@ -25,7 +25,7 @@
 | ID | 내용 | 영향 | 해소 조건 |
 |---|---|---|---|
 | TD-001 | **ESLint 9.39.5는 지원이 종료된 버전**(설치 시 npm이 `no longer supported` 경고). ESLint 10은 `eslint-plugin-react` 7.37.5의 peer 범위(eslint ≤9)에 없어 쓰지 못했다 | 개발 도구 전용. 운영 번들·이미지에는 들어가지 않음. 보안 패치를 더 받지 못함 | `eslint-plugin-react`가 ESLint 10을 지원하면 eslint 10 + @eslint/js 10으로 올림. 대안: 사용하는 react 규칙이 3개뿐이므로 플러그인을 빼고 다른 방식(JSX 사용 인식 규칙 대체)으로 구성 — 재평가 시 결정 |
-| TD-002 | `react-router-dom` 7.8.2에 대한 npm audit high 2건(권고 18개). **영향 분석 결과 이 앱(Declarative Mode)에 해당하는 것은 경로 매칭 ReDoS 계열 정도이고 나머지는 Framework·Data·SSR 전용.** 상세는 `PROGRESS.md` | 낮음(브라우저 탭 하나의 CPU), 단 audit 경고는 남음 | `npm install react-router-dom@7.18.7`(같은 메이저, 임시 복사본에서 build·lint·회귀 20/20 통과, audit 0건 확인). 적용 여부는 사용자 결정 대기 |
+| TD-002 | ~~`react-router-dom` 7.8.2 audit high 2건~~ **해소(2026-12-09, 사용자 승인)**: 7.18.7로 업데이트. `npm audit` 0건, lint·build, 읽기 20/20·쓰기 9/9·실제 토큰 만료 통과 | — | 완료 |
 | TD-003 | 브라우저 지원 하한이 Vite 기본값(Chrome·Edge 111, Firefox 114, Safari 16.4)으로 올라감 | 구형 브라우저 미지원 가능 | 필요 시 `build.target` 명시 |
 
 ---
