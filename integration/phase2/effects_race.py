@@ -14,8 +14,11 @@ def counts():
     return n, dict(h), str(img)
 base = counts(); print("violation", vid, "job", job_id, "before:", base)
 for r in range(ROUNDS):
-    db("update detection_jobs set effects_status='pending', last_error=null where id=%s", job_id)
+    # Reset in this order, and make the job pending LAST: the relay retries pending effects on its own (a job older than
+    # 5 minutes), and if it saw 'pending' before image_status was reset it would finish the effects in between and the
+    # reset would then leave image=FAILED with nothing left to repair it (seen once, reproduced with a widened window).
     db("update violations set image_status='FAILED' where id=%s", vid)
+    db("update detection_jobs set effects_status='pending', last_error=null where id=%s", job_id)
     ps = [subprocess.Popen(COMPOSE + ["exec", "-T", "relay", "python", "-c", SNIP.replace("\n", chr(10)), str(job_id), f"{r}-{i}"],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(PROCS)]
     errs = [p.communicate()[1][-300:] for p in ps]
