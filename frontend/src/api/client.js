@@ -3,7 +3,7 @@
 // 계약: docs/design/API.md
 
 const API_BASE = (
-  process.env.REACT_APP_API_BASE || "http://localhost:5000/api/v1"
+  import.meta.env.VITE_API_BASE || "/api/v1"
 ).replace(/\/+$/, "");
 
 // Access Token은 메모리에만 둔다 (localStorage 금지).
