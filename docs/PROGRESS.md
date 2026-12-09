@@ -4,6 +4,10 @@
 
 ## 현재 위치
 
+- **Stage 3b (ONNX 어댑터·Worker 연동)**: **구현·검증 완료**, 브랜치 `redesign/stage3b`(`redesign/stage3a`에서 분기). 아래 "Stage 3b 결과" 절. 성능·정확도·리소스 비교와 방식 결정은 Stage 3c(EKS 배포 이후). develop/main 병합·AWS 작업 없음.
+
+- **계획 변경(2026-12-09, 사용자)**: Stage 3b는 "ONNX 어댑터·Worker 연동(로컬·Docker)"로 축소했고, 성능·정확도·리소스 비교와 추론 방식 결정은 **Stage 3c(EKS 배포 이후)** 로 이동했다. 3b 세부 계획은 `docs/STAGE3B_DETAIL.md`(로컬), 구현은 승인 대기.
+
 - **Stage 3a (ONNX 변환)**: **구현·검증 완료**, 브랜치 `redesign/stage3a`(Stage 2 최종 `91d97b4`에서 분기). 아래 "Stage 3a 결과" 절. 성능·정확도 비교는 Stage 3b(EC2). develop/main 병합·AWS 작업 없음.
 
 - **Stage 2 (CRA → Vite)**: **완료(사용자 승인 2026-12-09)**. react-router-dom 7.18.7 적용 포함(아래 "Stage 2 후속" 절), 브랜치 `redesign/stage2`(stage1에서 분기). 아래 "Stage 2 결과" 절 참조. develop/main 병합 안 함. AWS 변경·배포 없음. Stage 3은 시작하지 않음.
@@ -268,3 +272,58 @@
 3. onnxruntime 1.32.0 + numpy 2.5.2 조합은 이 PC에서만 확인했다. 운영 Worker 이미지(Linux, 다른 CPU)에서는 3b에서 다시 확인해야 한다.
 4. 변환 결과가 이 환경에서만 바이트 동일하다(다른 OS·패키지 버전에서 해시가 같다는 보장 없음).
 5. 모델 파일·가상환경은 Git에 없다(`.gitignore`): 다른 PC에서는 `.pt`를 준비해야 한다.
+
+
+---
+
+## Stage 3b 결과 (ONNX 추론 어댑터와 Worker 연동, 2026-12-09)
+
+계획: `docs/STAGE3B_DETAIL.md`(로컬), 결정: `DECISIONS.md` R-006. **성능·정확도·리소스 사용량·이미지 크기 비교는 하지 않았다(Stage 3c).** 실행 중 로그·스크립트에 찍힌 시간 값은 비교 자료로 쓰지 않는다.
+
+### 구현
+| 파일 | 내용 |
+|---|---|
+| `backend/app/adapters/onnx_yolo.py` (신규) | yolov5 AutoShape의 전처리(letterbox, 32 배수 올림, AutoShape의 높이 5 미만 CHW 해석까지), NMS(`non_max_suppression` 규칙), `scale_boxes`+clip을 numpy로 복제. `OnnxYoloModel`(ORT `CPUExecutionProvider`, 메타데이터에서 클래스·stride). torch·yolov5·pandas import 없음 |
+| `backend/app/adapters/inference.py` | `OnnxInference(YoloInference)`: `_ensure_loaded`, `_detect`만 교체(락·상태·preload·메트릭·크롭·판정은 상속). `build_inference`: `yolo|onnx|mock|none`, **그 밖의 값은 `ValueError`**(승인된 동작 변경). `YoloInference` 본문은 변경 없음 |
+| `backend/app/config.py` | `WINDOW_ONNX_PATH`, `STICKER_ONNX_PATH`, `ONNX_NUM_THREADS` |
+| `backend/Dockerfile` | worker용 `ai-deps`에 `onnxruntime==1.32.0`, 새 `worker-onnx` 타깃(numpy 2.5.2, opencv-python-headless 5.0.0.93, onnxruntime 1.32.0, torch·yolov5 없음). `api`는 계속 마지막 단계 |
+| `docker-compose.yml` | worker `INFERENCE_BACKEND: ${WORKER_INFERENCE_BACKEND:-yolo}`, 프로필 `onnx`의 `worker-onnx` 서비스 |
+| 테스트 | `test_onnx_equivalence.py`(36), `test_onnx_real.py`(16), `test_onnx_inference.py`(28), `test_docker_layout.py`(+3, 기존 compose 문자열 검사를 새 변수 형식으로 수정) |
+| 통합 | `integration/phase2/judgement.py`(yolo\|onnx 판정 확인), `lifecycle_onnx_image.py`(worker-onnx 이미지 종료·강제 종료), `shutdown.py` W6이 사용 중인 백엔드의 모델 경로를 모두 깨도록 수정 |
+| 문서 | `backend/README.md`, `README.md`, `.env.example` |
+- `backend/requirements.txt`는 **변경 없음**. `backend/venv`에는 `onnxruntime==1.32.0`을 설치했다(설치 전 `pip install --dry-run`으로 기존 패키지 변경 없음 확인. 추가 3개: onnxruntime, flatbuffers, protobuf. `pip check`의 기존 경고 2건(ncnn)은 그대로).
+
+### 테스트 결과
+| 대상 | 결과 | 이전 |
+|---|---|---|
+| backend SQLite | **526 통과, 30 건너뜀** | 443 / 30 (+83 신규) |
+| backend PostgreSQL 16 | **556 통과, 0 건너뜀** | 473 / 0 (+83 신규) |
+| device | 94 통과 | 94 |
+- 동등성(yolov5 원본 AutoShape에 forward hook을 걸어 네트워크 출력만 같은 값으로 바꾼 뒤 비교): 입력 텐서와 최종 검출 목록이 **모든 경우 동일**: 15개 이미지 크기(가로·세로·정사각형·작은 크롭·높이 3~4 픽셀 크롭) × conf 0.25·0.5, 후보 수 0개~거의 전부(25,200 앵커 중 20,000개 초과), 서로 겹치지 않는 4,000개(→ `max_det` 1,000으로 절단), 후보 45,000개(`max_nms` 30,000 초과), 클래스 오프셋. 1×1 이미지는 yolov5 자체가 예외를 내며 ONNX 경로도 같이 예외(어댑터는 `InferenceError`로 바꿈, 동작 불변).
+- 실제 ONNX 모델(ORT CPU): 정사각형 640×640, 직사각형 480×640·640×384, 크롭 128×192·37×41·9×200·5×5에서 실행. 샘플 사진 4장의 판정이 PyTorch와 같고(위반 2, 허가 1, 차량 없음 1) 박스·신뢰도(소수 4자리)도 같다. 원시 네트워크 출력의 최대 절대 오차: 좌표 1.3e-3 이하(픽셀 단위), objectness 3e-6 이하(변환 정상 확인용, 비교 지표 아님).
+- **torch 없이 동작**: ① 별도 프로세스에서 torch·torchvision·ultralytics·yolov5·pandas·seaborn import를 막고 실행 → 판정 4건 동일, 그 모듈 로드 0. ② 실제 `worker-onnx` Linux 이미지(해당 패키지 미설치)에서 동일 결과.
+
+### Docker 검증
+| 항목 | 결과 |
+|---|---|
+| 이미지 빌드(`worker`, `worker-onnx`) | 성공. Python 3.12.16, numpy 2.5.2(`worker`는 yolov5 요구사항으로 2.5.4), onnxruntime 1.32.0, 비루트 uid 10001, 공급자는 `CPUExecutionProvider`만 사용 |
+| 두 이미지에서 모델 로드(`/models` 읽기 전용 마운트) | `state=ready`, 샘플 4장 판정·박스가 로컬(Windows)과 동일 |
+| 기본 경로(yolo) | `judgement.py yolo` 통과(작업 전과 후 두 번). 환경변수 없이 `yolo`로 기동 |
+| `WORKER_INFERENCE_BACKEND=onnx`(torch 이미지) | `judgement.py onnx` 통과: no_vehicle, permitted, violation(위반 사건 생성·증거 사진·알림 정상, `detection_results.model_version=onnx`) |
+| `worker-onnx`(torch 없는 이미지) | `judgement.py onnx` 통과, 이미지에 torch·torchvision·pandas·ultralytics 없음 |
+| 종료 처리 | `shutdown.py` W1~W7 통과(ONNX, W6은 `.onnx` 경로 오류로 오류 종료·큐 불변), `faults3.py`(F6 강제 종료 → 인계, 결과 1건) 통과(ONNX, torch 이미지). `worker-onnx` 이미지는 별도 `lifecycle_onnx_image.py`로 유휴 종료(exit 0)·처리 중 강제 종료 후 인계(결과 1건) 통과 |
+| 잘못된 값 | `INFERENCE_BACKEND=onnxx`, `torch`, 빈 문자열 → 컨테이너가 `ValueError: unknown INFERENCE_BACKEND ...`로 종료(exit 1) |
+| 메트릭 | `pg_inference_model_state`가 ONNX 경로에서도 기록됨(`ready`) |
+- `faults3.py`를 `worker-onnx`에 대해 돌린 결과는 **무효**(스크립트가 `worker` 서비스를 이름으로 지정해 다른 컨테이너를 건드림). 그 결과는 사용하지 않았고 위 별도 스크립트로 대체했다.
+- 재실행하지 않은 것: `faults1/2/3b/4`, `recovery.py`, `effects_race.py`, `latency.py`(추론 방식과 무관한 경로로 판단, 사용자 승인 E).
+
+### 미해결·한계·주의
+1. **Config 저장소가 `INFERENCE_BACKEND=http`를 준다(Phase 1 잔재).** 새 규칙(알 수 없는 값은 시작 오류) 때문에 **이 브랜치로 만든 이미지를 현재 Config로 배포하면 API·Relay Pod가 기동하지 못한다.** Config는 수정하지 않았고 `REDESIGN_PLAN.md` Stage 5 필수 선행으로 기록했다. 병합 금지가 유지되는 한 영향 없음.
+2. **ONNX 모델의 S3 저장과 worker initContainer 다운로드 설정은 Stage 3c 실행 전 필수 작업**으로 `REDESIGN_PLAN.md`에 기록(Infra models 버킷·IAM, Config initContainer, PyTorch/ONNX Worker 분리, CI의 `worker-onnx` 빌드 여부).
+3. Stage 3c에서 PyTorch Worker(`worker`)와 ONNX 전용 Worker(`worker-onnx`)의 **이미지 크기와 리소스 사용량도 비교**하도록 `REDESIGN_PLAN.md` 3c에 반영. 이번에는 측정·비교하지 않았다.
+4. 샘플 사진 4장은 정확도 근거가 아니다. 두 런타임의 부동소수점 차이로 conf 임계값(0.25/0.5) 근처 판정이 달라질 수 있으며 빈도는 3c에서 평가한다.
+5. NMS 시간 제한은 재현하지 않는다(이유와 한계는 `DECISIONS.md` R-006, `onnx_yolo.py` 머리말). 동점 정렬 차이 가능성이 남는다(동일 신뢰도의 겹친 박스).
+6. ORT 스레드 기본값(`ONNX_NUM_THREADS=0`)은 컨테이너 CPU 제한을 인식하지 못할 수 있다(`cpus_seen`이 호스트 코어 8을 보고함). 3c 비교 조건에서 고정해야 한다.
+7. `worker-onnx` 타깃은 CI(`build-push.yml`)에 넣지 않았다. 워크플로 파일은 수정하지 않았다.
+8. `docker-compose.yml`의 `worker`는 `WORKER_INFERENCE_BACKEND`가 셸에 남아 있으면 그 값으로 컨테이너가 생성된다(이번 작업 중 확인). 통합 스크립트(`shutdown.py` 등)는 `worker` 서비스를 이름으로 지정하므로 ONNX 시험에는 그 변수를 지정해야 한다.
+9. 시험이 `pg-phase2` 스택의 DB에 위반·작업 기록을 추가했다(위반 #3~#7 등). 볼륨은 유지했다.

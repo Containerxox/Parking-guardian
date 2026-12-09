@@ -14,6 +14,17 @@
 - dev 서버 proxy는 `changeOrigin: false`로 Host를 유지한다. 기본값(true 동작)이면 백엔드가 만드는 이미지 URL이 백엔드 주소로 나와 개발 서버를 우회했다(시험으로 확인).
 - 결과: 측정·검증은 `docs/measurements/stage2/RESULTS.md`.
 
+## R-006. Stage 3b ONNX 추론 어댑터와 Worker 연동 — **결정** (2026-12-09, 사용자 A~I 승인 + 수정)
+- 범위 변경: PyTorch와 ONNX의 성능·정확도·리소스 비교와 최종 방식 결정은 **AWS 배포 이후 EKS(Stage 3c)** 로 미룬다. 3b는 선택 가능하게 만드는 구현 준비까지다.
+- 구조: `OnnxInference(YoloInference)` + 순수 numpy 모듈 `onnx_yolo.py`. `YoloInference` 본문은 바꾸지 않았다. 이유: 락·상태·`preload`·메트릭·크롭·판정이 모델 종류와 무관해 상속으로 그대로 재사용되고, PyTorch 경로 회귀 위험이 없다. 대안(어댑터 복제, 기존 클래스에 분기)은 판정 규칙이 갈라지거나 PyTorch 경로를 건드려서 채택하지 않았다.
+- 환경변수: `INFERENCE_BACKEND=onnx`, `WINDOW_ONNX_PATH`, `STICKER_ONNX_PATH`, `ONNX_NUM_THREADS`(기본 0). 기본 백엔드는 `yolo`. 실행 공급자는 `CPUExecutionProvider` 고정, ORT 세션 튜닝 없음.
+- **동작 변경(승인됨)**: `INFERENCE_BACKEND`가 `yolo|onnx|mock|none`이 아니면(빈 문자열, 오타, 예전 `http` 포함) `yolo`로 폴백하지 않고 `ValueError`로 시작을 중단한다(앞뒤 공백·대소문자는 허용). **영향**: Config 저장소의 `backend-config`가 아직 `INFERENCE_BACKEND=http`를 주므로 이 브랜치로 만든 이미지를 현재 Config로 배포하면 해당 Pod가 기동하지 못한다 → Stage 5 필수 선행으로 기록(`REDESIGN_PLAN.md`). 이전 코드는 알 수 없는 값을 조용히 `YoloInference`로 처리했다.
+- 의존성: `onnxruntime==1.32.0`은 `backend/requirements.txt`가 아니라 Dockerfile(worker용 `ai-deps`, 새 `worker-onnx` 타깃)에 둔다. `backend/venv`에는 설치 전 `pip install --dry-run`으로 기존 패키지 변경이 없음을 확인했다(추가: onnxruntime, flatbuffers, protobuf만. `pip check`의 기존 경고 2건(ncnn)은 그대로).
+- torch 없는 `worker-onnx` 이미지·Compose 프로필을 3b에서 만들었다(3c의 이미지 크기·리소스 비교 대상). CI(`build-push.yml`)에는 아직 넣지 않았다.
+- **NMS 시간 제한을 재현하지 않는 이유와 한계**: yolov5는 NMS가 `0.5 + 0.05 × 배치 크기`초를 넘으면 그 이미지를 마친 **뒤** 반복을 멈춘다. 이 검사는 이미지 하나를 완전히 처리한 다음에 실행되고, 배치 1(Worker)에서는 어차피 반복이 끝나므로 결과를 바꿀 수 없다. 그래서 재현하지 않는다. 배치 2 이상이면 yolov5는 느린 기계에서 뒤쪽 이미지를 비워서 돌려줄 수 있으나 이 구현은 그러지 않는다(Worker는 배치 1만 쓴다). 그 밖의 차이: 동점 정렬(yolov5 `argsort`는 안정 정렬이 아님 → 정확히 같은 신뢰도의 겹친 박스에서 남는 쪽이 다를 수 있음), `max_det` 도달 시 조기 종료(결과 동일), 두 런타임의 부동소수점 차이.
+- 검증한 후보 수 범위: 후보 0개, 약 5%, 약 50%, 거의 전부(640×640에서 25,200 앵커 중 20,000개 초과), 후보 45,000개(`max_nms` 30,000 초과), 서로 겹치지 않는 4,000개(`max_det` 1,000 절단). 모두 yolov5 원본과 동일한 결과.
+- 보류: 성능·정확도·리소스 비교, 기본값 변경, Config·Infra 변경(모델 S3 저장·initContainer는 3c 필수 선행으로 기록).
+
 ## R-005. Stage 3a ONNX 변환 조건 — **결정** (2026-12-09, 사용자 A~H 승인)
 - 채택: 동적 shape(batch·height·width), FP32, opset 17, simplify 끔, CPU. 격리 환경 `benchmarks/onnx/.venv`, 출력 `backend/models/onnx/`(Git 제외), 스크립트·README·manifest·requirements 고정 목록은 Git 추적.
 - 이유: 현재 PyTorch 경로(AutoShape)는 32의 배수 직사각형 입력을 쓰므로, 정적 640×640은 전처리와 연산량이 달라 3b 비교가 공정하지 않다. simplify는 변환 결과를 가공하지 않은 기준 파일로 두기 위해 껐다(ORT가 로드 시 자체 최적화를 하며 슬림 효과는 3b에서 별도 변형으로 비교 가능).
