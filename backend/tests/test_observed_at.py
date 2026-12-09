@@ -48,7 +48,9 @@ def apply(app, machine_id):
     def run(verdict, observed_at, event=None):
         with app.app_context():
             outcome = detections.record_verdict(machine_id, verdict, observed_at, event=event, observed_at=observed_at)
-            return outcome.result, (outcome.violation.id if outcome.violation else None), outcome.episode_ended
+            result = outcome.result, (outcome.violation.id if outcome.violation else None), outcome.episode_ended
+            db.session.commit()   # record_verdict only flushes: the caller (the Worker) owns the transaction
+            return result
 
     return run
 
@@ -105,6 +107,7 @@ def test_observed_at_in_another_time_zone_is_stored_as_the_same_instant(rules, a
     kst = timezone(timedelta(hours=9))
     with app.app_context():
         detections.record_verdict(machine_id, "violation", T0, observed_at=T0.astimezone(kst))
+        db.session.commit()
     assert machine_times(app, machine_id) == (T0, T0)
 
 
@@ -188,7 +191,9 @@ def _apply_with_snapshot(app, machine_id, verdict, observed, previous, event=Non
     with app.app_context():
         outcome = detections.record_verdict(machine_id, verdict, observed, event=event, observed_at=observed,
                                             previous_signal_at=previous)
-        return outcome.result, (outcome.violation.id if outcome.violation else None)
+        result = outcome.result, (outcome.violation.id if outcome.violation else None)
+        db.session.commit()
+        return result
 
 
 def test_snapshot_detects_a_gap_even_though_ingest_already_refreshed_the_signal(rules, app, machine_id, apply):
@@ -225,19 +230,20 @@ def test_snapshot_is_not_affected_by_signals_recorded_after_it(rules, app, machi
     assert violation(app, vid)["end_reason"] == EndReason.SIGNAL_LOST   # 14 minutes before photo 2
 
 
-# --- Phase 1 synchronous path ------------------------------------------------------------------------
+# --- observed_at not given / a photo through the Worker ------------------------------------------------
 
 def test_without_observed_at_the_processing_time_is_used(rules, app, machine_id):
-    """The Phase 1 endpoint passes no observed_at: behaviour is exactly as before (processing time)."""
+    """Not given: the processing time is used."""
     before = utcnow()
     with app.app_context():
         detections.record_verdict(machine_id, "violation", T0)
+        db.session.commit()
     last_detection, last_heartbeat = machine_times(app, machine_id)
     after = utcnow()
     assert before <= last_detection <= after and last_heartbeat == last_detection
 
 
-def test_phase1_upload_still_creates_a_violation_with_current_times(rules, app, upload):
+def test_a_photo_through_ingest_and_the_worker_gets_the_current_time(rules, app, upload):
     before = utcnow()
     assert upload(GANGNAM).status_code == 200
     response = upload(GANGNAM)

@@ -1,7 +1,7 @@
 """Phase 2 judgement worker (ADR 0019 decisions 5-8; design 6.5, 6.8, 6.11, 6.13; decisions of 2026-11-02).
 
     receive -> claim (conditional UPDATE, claim_attempt fencing) -> read inbox photo -> inference OUTSIDE any
-    transaction -> one transaction: lock machine, re-check the claim, order guard, record_verdict(commit=False),
+    transaction -> one transaction: lock machine, re-check the claim, order guard, record_verdict (flush only),
     result row (+ trace, violation links), job done/stale, confirm command -> commit -> effects (evidence copy,
     notification) -> delete message
 
@@ -22,7 +22,8 @@ from app.adapters.queue import FakeJobQueue, QueueMessage
 from app.cli import dev_api_key
 from app.extensions import db
 from app.models import (CommandStatus, DetectionJob, DetectionResult, DeviceCommand, EndReason, HistoryAction,
-                        ImageStatus, JobStatus, Machine, Notification, Violation, ViolationHistory, as_utc, utcnow)
+                        ImageStatus, JobStatus, Machine, Notification, ParkingZone, Violation, ViolationHistory, as_utc,
+                        utcnow)
 from app.services.worker import JudgementWorker
 
 from .conftest import API
@@ -642,3 +643,112 @@ def test_judge_worker_command_drains_the_queue(app, send):
 def test_judge_worker_refuses_to_run_without_a_queue(app, app_overrides):
     result = app.test_cli_runner().invoke(args=["judge-worker", "--until-empty"])
     assert result.exit_code != 0 and "QUEUE_BACKEND=none" in result.output
+
+
+# --- which zone a violation gets (the device no longer names it; the server's registration decides) -----------------
+# The zone is read when the violation is CREATED, i.e. when the Worker judges the confirming photo, not when the
+# photo was received. An open violation keeps its zone; a deleted zone leaves the violation without one.
+
+def _zones(machine_id):
+    """(zone watching this machine, the other zone of the same lot) for the demo machine of the Gangnam lot."""
+    mine = db.session.scalars(select(ParkingZone).where(ParkingZone.machine_id == machine_id)).one()
+    other = db.session.scalars(select(ParkingZone).where(ParkingZone.parking_lot_id == mine.parking_lot_id,
+                                                         ParkingZone.id != mine.id)).one()
+    return mine, other
+
+
+def test_the_violation_gets_the_zone_registered_for_the_machine(app, send, worker):
+    send(seq=1, session=uuid.uuid4())
+    session = uuid.uuid4()
+    send(session=session, seq=1)
+    send(session=session, seq=2, event="confirm")
+    drain(app, worker)
+    with app.app_context():
+        machine = _machine()
+        mine, _ = _zones(machine.id)
+        violation = _new_violations(machine.id)[0]
+        assert violation.parking_zone_id == mine.id
+
+
+def test_a_zone_moved_between_receipt_and_judgement_counts_as_of_the_judgement(app, send, worker):
+    """The photos were received while zone A-01 watched the machine; before the Worker judged them an operator
+    moved the machine to A-02. The violation is created at judgement time, so it gets A-02."""
+    session = uuid.uuid4()
+    send(session=session, seq=1)
+    send(session=session, seq=2, event="confirm")
+    with app.app_context():
+        mine, other = _zones(_machine().id)
+        machine_id = _machine().id
+        mine.machine_id, other.machine_id = None, machine_id
+        db.session.commit()
+        moved_to = other.id
+    drain(app, worker)
+    with app.app_context():
+        assert _new_violations(machine_id)[0].parking_zone_id == moved_to
+
+
+def test_an_open_violation_keeps_its_zone_when_the_machine_is_moved_later(app, send, worker):
+    session = uuid.uuid4()
+    send(session=session, seq=1)
+    send(session=session, seq=2, event="confirm")
+    drain(app, worker)
+    with app.app_context():
+        machine_id = _machine().id
+        mine, other = _zones(machine_id)
+        first_zone, other_id = mine.id, other.id
+        mine.machine_id, other.machine_id = None, machine_id
+        db.session.commit()
+    send(session=session, seq=3, event="refresh")
+    assert drain(app, worker) == ["done"]
+    with app.app_context():
+        [violation] = _new_violations(machine_id)
+        assert violation.detection_count == 3 and violation.parking_zone_id == first_zone != other_id
+
+
+def test_a_machine_with_no_zone_or_two_zones_gives_a_violation_without_a_zone(app, send, worker):
+    """Not an error: the violation is recorded and notified, only its zone is empty."""
+    with app.app_context():
+        machine_id = _machine().id
+        mine, _ = _zones(machine_id)
+        mine.machine_id = None
+        db.session.commit()
+    first = uuid.uuid4()
+    send(session=first, seq=1)
+    send(session=first, seq=2, event="confirm")
+    send(session=first, seq=3, event="left", verdict="novehicle")
+    send(session=first, seq=4, event="left", verdict="novehicle")
+    send(session=first, seq=5, event="left", verdict="novehicle")
+    assert set(drain(app, worker)) == {"done"}
+    with app.app_context():
+        [violation] = _new_violations(machine_id)
+        assert violation.parking_zone_id is None
+        assert db.session.scalar(select(func.count()).select_from(Notification)
+                                 .where(Notification.violation_id == violation.id)) > 0
+        lot_zones = db.session.scalars(select(ParkingZone).where(
+            ParkingZone.parking_lot_id == db.session.get(Machine, machine_id).parking_lot_id)).all()
+        assert len(lot_zones) == 2
+        for zone in lot_zones:
+            zone.machine_id = machine_id   # now two zones watch the same machine
+        db.session.commit()
+    second = uuid.uuid4()
+    send(session=second, seq=1)
+    send(session=second, seq=2, event="confirm")
+    drain(app, worker)
+    with app.app_context():
+        assert [v.parking_zone_id for v in _new_violations(machine_id)] == [None, None]
+
+
+def test_deleting_a_zone_keeps_the_violation(app, send, worker):
+    session = uuid.uuid4()
+    send(session=session, seq=1)
+    send(session=session, seq=2, event="confirm")
+    drain(app, worker)
+    with app.app_context():
+        machine_id = _machine().id
+        mine, _ = _zones(machine_id)
+        db.session.delete(mine)
+        db.session.commit()
+        [violation] = _new_violations(machine_id)
+        db.session.refresh(violation)
+        assert violation.parking_zone_id is None and violation.ended_at is None
+

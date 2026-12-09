@@ -12,7 +12,7 @@ For one queue message:
      maxReceiveCount 3, then DLQ).
   4. One transaction: lock the machine row, lock the job row and re-check the claim (status processing and the
      same claim_attempt; otherwise another worker took over and this result is dropped), order guard, verdict
-     (record_verdict(commit=False)), result row with the job's trace and violation links, job done/stale,
+     (record_verdict, flush only), result row with the job's trace and violation links, job done/stale,
      confirm command. Commit, or roll back everything.
   5. Effects (only for a job that created a violation): evidence photo inbox -> violations/ key, notification.
      A failed part stays 'pending' (last_error names it); a redelivery or the relay (after 5 min) redoes only
@@ -133,8 +133,8 @@ def _finish_job(job: DetectionJob, result: DetectionResult, applied: bool, outco
 
 
 def _maybe_confirm_command(job: DetectionJob, outcome, now: datetime) -> None:
-    """Design 6.8/6.10: a pending verdict asks the device for a confirm photo (as the Phase 1 device does after
-    any violation_pending answer while occupied). Only for an active session: an ended (left) or superseded
+    """Design 6.8/6.10: a pending verdict asks the device for a confirm photo (the device cannot see the verdict,
+    so the server asks while the car is still there). Only for an active session: an ended (left) or superseded
     session's car is gone or the device has moved on. The active-command unique index absorbs a duplicate."""
     if outcome is None or outcome.result != detections.RESULT_PENDING or job.event == DeviceEvent.LEFT:
         return
@@ -405,7 +405,7 @@ class JudgementWorker:
             machine.last_applied_seq = job.seq
             outcome = detections.record_verdict(
                 machine.id, inference_result.verdict, as_utc(job.detected_at) or as_utc(job.received_at),
-                event=job.event, observed_at=job.received_at, previous_signal_at=job.prev_signal_at, commit=False)
+                event=job.event, observed_at=job.received_at, previous_signal_at=job.prev_signal_at)
 
         result = DetectionResult(
             job_id=job.id, verdict=inference_result.verdict, window=inference_result.window,
@@ -424,8 +424,8 @@ class JudgementWorker:
                        created=bool(apply and outcome is not None and outcome.created))
 
     def _run_effects(self, job_id: uuid.UUID) -> None:
-        """Evidence photo + notification for a job that created a violation. Same steps and failure records as
-        the Phase 1 endpoint (device.py 3-4). Never creates or changes the violation's episode state.
+        """Evidence photo + notification for a job that created a violation. Failures are recorded in the violation's
+        history and kept apart. Never creates or changes the violation's episode state.
 
         Retry (design 6.7 job 3, 6.11; decision 2026-11-02): a failed part leaves effects_status 'pending' and
         job.last_error names the attempt and the parts still missing, e.g. "effects: attempt 1 failed (image)".
