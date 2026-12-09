@@ -14,6 +14,47 @@
 - dev 서버 proxy는 `changeOrigin: false`로 Host를 유지한다. 기본값(true 동작)이면 백엔드가 만드는 이미지 URL이 백엔드 주소로 나와 개발 서버를 우회했다(시험으로 확인).
 - 결과: 측정·검증은 `docs/measurements/stage2/RESULTS.md`.
 
+## R-011. Terraform 변수 관리: default 제거, 실제 값은 폴더별 terraform.tfvars — **결정** (2026-12-09, 사용자)
+- 채택: 모든 `variables.tf` 에서 `default` 제거(이름·설명·타입·검증만). 실제 설정값은 각 폴더의 `terraform.tfvars`(Git 제외)에 모은다. 모듈 변수는 환경 폴더(`envs/<환경>/*`)가 `var.*` 로 모두 넘긴다(모듈은 값을 정하지 않는다). `*.tfvars.example` 은 전부 주석(입력할 값의 설명만). `terraform_remote_state` 자동 전달은 유지.
+- 새로 변수가 된 하드코딩: DB 엔진 버전(파라미터 그룹 계열은 여기서 계산), 백업·점검 시간대, DLQ 가시성 제한, ALB 로그 보존일, EKS Service CIDR, 노드 AMI 종류·구매 방식·동시 교체 수, CloudWatch 애드온 버전·에이전트 리소스, Helm 대기 시간, ECR untagged 보관일. 값은 이전과 동일(동작 변화 없음).
+- 고정으로 남긴 것: 환경 이름·State key·`name_prefix`(환경 분리), 모듈 사이 참조, Config 와 맞춰야 하는 ServiceAccount·네임스페이스 이름(`modules/cluster/contracts.tf`), 보안 규칙(ECR 변경 불가, prod OIDC 조건 등), 리소스 구조. 변수가 되면 설정 실수 한 번으로 환경 분리·보안이 깨지기 때문이다.
+- 대안과 trade-off: ① default 를 두고 tfvars 로 덮어쓰기 — 값이 두 곳에 있어 어느 값이 적용되는지 헷갈리고, 빠뜨려도 plan 이 통과한다. ② 환경 간 공통 tfvars 하나 — Terraform 이 폴더마다 읽는 파일이 달라 복사 관리가 필요하다. 단점: 폴더가 12개라 같은 값(리전, 프로젝트 이름)이 여러 파일에 있다. 변경 시 전부 고쳐야 한다.
+- 안전장치: prod 설계 규칙(AZ별 NAT, RDS Multi-AZ, 삭제 보호)은 값이 tfvars 에 있어도 `envs/prod/*/guards.tf` 의 precondition 이 어기면 plan 을 중단시킨다. `check-static.py` 가 default 존재, 예제의 값 존재, tfvars 값의 추적 파일 유출을 검사한다.
+
+## R-010. Terraform 실행용 IAM 역할 제거 — IAM 사용자 하나로 실행 — **결정** (2026-12-09, 사용자) *(R-008 의 인증 항목과 R-009 의 CLI 항목을 대체)*
+- 결정: Terraform 실행용 IAM 역할(`pg-terraform-shared/dev/prod`), AssumeRole, 역할별 CLI 프로필, MFA 임시 자격 증명 절차를 쓰지 않는다. `bootstrap`·`shared`·dev·prod 모두 **기존 IAM 사용자와 CLI 프로필 `parking-guardian` 하나**로 실행한다. AWS Organizations 는 만들지 않는다.
+- 유지: 환경별 폴더·State 분리(backend key, 이름 `pg-<환경>`, VPC 대역, 태그), EKS Pod Identity(서비스별 IAM 역할), GitHub OIDC(CI 역할 dev/prod), State 버킷 보호 설정.
+- 변경: 클러스터 관리자는 **IAM 사용자 이름**(`admin_user_names`)으로 지정하고, 비우면 지금 Terraform 을 실행하는 IAM 사용자가 자동으로 관리자가 된다(루트·역할로 실행하면 이름을 직접 지정해야 하며 안 하면 plan 이 중단). 코드의 검증은 사용자·역할 ARN 을 모두 허용한다(나중에 방식을 바꿔도 구조 불변). `iam-examples/` 삭제, 역할 흔적은 `check-static.py` 가 막는다.
+- **보안 영향**: ① 키 유출 = 그 키의 권한 노출(만료·MFA 없음), ② IAM 은 dev 와 prod 를 구분하지 않아 State 접근 격리가 사라지고 코드 고정과 검사 스크립트, 사람의 확인만 남는다, ③ 감사 기록에서 환경 구분 불가. 보완(비용 0): 콘솔 MFA, 키 90일 교체와 안전한 보관, Budget 알림 활용, 필요 시 SSO·역할로 복귀, 진짜 격리는 계정 분리. 상세는 Infra README "자격 증명과 보안 영향".
+- 대안(채택 안 함): MFA 역할 3개 + State 격리 Deny 정책(설정 복잡, Terraform 이 MFA 코드를 물을 수 없어 환경변수 내보내기 필요), IAM Identity Center(SSO).
+
+## R-009. Stage 4 구축 준비 결정 — **결정** (2026-12-09, 사용자 승인)
+- 구현 중 정한 5가지(클러스터 관리자 명시, 태그 `Stack`, ECR `shared`·prod 읽기 전용, ALB 이름 `pg-<환경>`, ALB 로그 버킷 유지)에 동의. prod 는 실제 리소스를 만들지 않고 `validate`, mock 시험, 가능한 범위의 plan 까지만.
+- CLI: 기존 프로필 `parking-guardian`(IAM 사용자 키)을 기본 프로필로 유지하고 그 위에 MFA 역할 프로필 `pg-shared`, `pg-dev`, `pg-prod` 를 추가한다. Terraform 은 MFA 코드를 물을 수 없어 `aws configure export-credentials --format powershell` 로 임시 자격 증명을 환경변수에 넣어 실행한다(이 PC 에서의 동작은 사용자가 확인).
+- 변수 파일: 사람이 적는 값은 이메일, 공인 IP/32, 위임 하위 도메인, GitHub 저장소로 한정. State 버킷 이름은 계정 ID 로 자동 계산, 앞 단계 출력은 `terraform_remote_state`, 클러스터 관리자는 역할 **이름**(`pg-terraform-<환경>`)만 받고 ARN 은 자동 조립. 확인되지 않은 값은 비워 두어 plan 이 값을 묻거나 실패하게 한다.
+- Git: `.tfvars.example` 에는 값 대신 `<설명>` 자리표시만 둔다(그대로 쓰면 검증이 거부). `.terraform.lock.hcl` 은 추적(모듈 폴더 제외). `scripts/check-static.py` 가 예제의 값 형태와 실제 tfvars 값의 유출을 검사한다.
+- 보안 검토: App·Infra 저장소는 비밀과 실제 계정 값이 없고, Config 저장소의 `config.env`(구 계정 식별값)와 `ingress.yaml` 의 하드코딩 계정 ID 는 Stage 5 에서 처리(결정 D6 재검토). 이력 삭제는 권하지 않음. 암호·키·토큰은 세 저장소 이력 어디에도 없음(더미 값 제외).
+- ServiceAccount 권한은 EKS Pod Identity 방식(IRSA 아님). 개선 제안 P1~P6(VPC CNI 분리, IMDS hop limit 1 등)은 승인 전까지 적용하지 않는다.
+
+## R-008. Stage 4 인프라 재설계 결정 — **결정** (2026-12-09, 사용자 승인)
+- 구조: `bootstrap`(State 버킷) + `shared`(계정 공통) + `modules` + `envs/dev|prod`(환경 폴더 = State 하나). 새 AWS 계정에서 처음부터 만들며 구 계정의 리소스·State·IAM·OIDC 설정은 재사용하지 않는다.
+- dev: NAT 1개(`single`), RDS Single-AZ. prod: AZ마다 NAT(`per_az`), RDS Multi-AZ (R-001 확정).
+- 인증: MFA 가 걸린 IAM 사용자 + IAM 역할 맡기(임시 자격 증명). **AWS Organizations 는 만들지 않는다**(Free plan 이 자동으로 유료 플랜이 될 수 있음).
+- 도메인: 하위 도메인 위임. prod 는 위임 영역 자체, dev 는 `dev.<위임 영역>`(실제 이름은 Git 에 올리지 않고 `terraform.tfvars` 에만).
+- prod: `validate` 와 가능한 범위의 `plan` 까지만. apply 는 하지 않는다.
+- Budget: 월 $20, 실제 비용의 50%, 80%, 100% 알림(크레딧 제외 집계).
+- State 격리: 환경 폴더의 backend key 와 remote_state key 를 코드에 고정(`scripts/check-static.py` 가 검사), IAM 예시로 환경별 State 접근을 막는다(`iam-examples/`). **한계: 관리자급 역할이면 AWS 리소스 자체는 환경을 넘어 바꿀 수 있다. 진짜 격리는 계정 분리(비용·Free plan 때문에 하지 않음).**
+- 구현 중 정한 세부(사용자에게 확인 요청): 클러스터 관리자는 `bootstrap_cluster_creator_admin_permissions=false` + `admin_principal_arns`(access entry)로 명시, 태그 4번째 키는 `Stage` 대신 `Stack`(그 리소스를 관리하는 Terraform 묶음), ECR 은 `shared` 에 두고 prod 역할은 읽기만, GitHub OIDC `thumbprint_list` 제거(검증은 provider 6.75 `validate` 까지, 실제 동작은 Stage 6), ALB 이름을 `pg-<환경>` 으로(Config Ingress 가 환경별로 맞춰야 함).
+- 보류(별도 승인): AWS 접속과 `plan`, 모든 apply, DNS(가비아) 변경, 유료 플랜 전환, Config 변경, 병합.
+
+## R-007. Stage 3b 승인 후 확정 사항 — **결정** (2026-12-09, 사용자)
+- Config의 `INFERENCE_BACKEND=http`는 실제 AWS 배포 전에 반드시 고친다(API·Relay 등은 `none`, Worker는 `yolo`). 최초 Dev 배포는 PyTorch(`yolo`)로 하고 ONNX는 3c에서 비교한다. → Stage 5 필수 선행.
+- 3c 이전에 끝낼 것: ONNX 모델 S3 저장·IAM(Stage 4), initContainer·Worker 배포 분리(Stage 5), CI 이미지 빌드(Stage 6).
+- 3c 비교는 CPU·메모리·스레드·테스트 데이터·부하를 통제한 공정 비교로 하고, 정확도는 충분한 데이터로 비교하며 신뢰도 임계값 근처에서 판정이 갈리는 건을 따로 확인한다.
+- 장애 테스트 스크립트에 대상 Worker 선택 기능을 추가하는 작업을 검증 계획에 포함한다. 3b에서 재실행하지 않은 시험은 Stage 9 최종 검증에 이월 목록으로 기록했다.
+- **성능 비교가 끝나기 전까지 PyTorch 코드와 PyTorch용 Docker 빌드를 제거하지 않는다.**
+- Stage 3b 결과 승인. **실제 코드 병합은 보류**(develop·main 병합 금지 유지, Stage 6 이전).
+
 ## R-006. Stage 3b ONNX 추론 어댑터와 Worker 연동 — **결정** (2026-12-09, 사용자 A~I 승인 + 수정)
 - 범위 변경: PyTorch와 ONNX의 성능·정확도·리소스 비교와 최종 방식 결정은 **AWS 배포 이후 EKS(Stage 3c)** 로 미룬다. 3b는 선택 가능하게 만드는 구현 준비까지다.
 - 구조: `OnnxInference(YoloInference)` + 순수 numpy 모듈 `onnx_yolo.py`. `YoloInference` 본문은 바꾸지 않았다. 이유: 락·상태·`preload`·메트릭·크롭·판정이 모델 종류와 무관해 상속으로 그대로 재사용되고, PyTorch 경로 회귀 위험이 없다. 대안(어댑터 복제, 기존 클래스에 분기)은 판정 규칙이 갈라지거나 PyTorch 경로를 건드려서 채택하지 않았다.

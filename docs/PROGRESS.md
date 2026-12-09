@@ -4,6 +4,14 @@
 
 ## 현재 위치
 
+- **인증 방식 변경(2026-12-09, 사용자)**: Terraform 실행용 IAM 역할을 만들지 않고 IAM 사용자 + 프로필 `parking-guardian` 하나로 shared·dev·prod 를 실행한다(`DECISIONS.md` R-010). Infra 코드·tfvars·README·시험을 이에 맞게 수정했고 정적 검증과 mock 시험(36개)을 통과했다. AWS 접속·apply·커밋·push 는 하지 않았다.
+
+- **Stage 4 구축 준비(2026-12-09)**: 변수 파일(실제 값은 Git 제외, 모르는 값은 비움), 자동 전달 값, 보안·Git 점검, EKS 접근, ServiceAccount 표, 실행 순서를 `docs/STAGE4_PREP.md`(로컬)에 정리했다. Infra `redesign/stage4` 의 변경은 add 만 된 상태이며 커밋·push·AWS 접속은 승인 대기.
+
+- **Stage 4-A(Terraform 코드 재구성·정적 검증) 완료, Infra 저장소 `redesign/stage4` 에 변경이 add 된 상태(커밋·push 승인 대기).** 아래 "Stage 4-A 결과" 절. AWS 접속·리소스 생성·apply·DNS 변경·Config 변경·병합은 하지 않았다.
+
+- **Stage 3b 승인(2026-12-09)**, 병합은 보류. 승인 시 확정된 사항 7가지는 `DECISIONS.md` R-007, `REDESIGN_PLAN.md` Stage 3c·Stage 9에 반영. **다음: Stage 4 세부 계획(`docs/STAGE4_DETAIL.md`, 로컬) 작성 완료, 승인 대기.** 구현·AWS 변경 없음.
+
 - **Stage 3b (ONNX 어댑터·Worker 연동)**: **구현·검증 완료**, 브랜치 `redesign/stage3b`(`redesign/stage3a`에서 분기). 아래 "Stage 3b 결과" 절. 성능·정확도·리소스 비교와 방식 결정은 Stage 3c(EKS 배포 이후). develop/main 병합·AWS 작업 없음.
 
 - **계획 변경(2026-12-09, 사용자)**: Stage 3b는 "ONNX 어댑터·Worker 연동(로컬·Docker)"로 축소했고, 성능·정확도·리소스 비교와 추론 방식 결정은 **Stage 3c(EKS 배포 이후)** 로 이동했다. 3b 세부 계획은 `docs/STAGE3B_DETAIL.md`(로컬), 구현은 승인 대기.
@@ -327,3 +335,71 @@
 7. `worker-onnx` 타깃은 CI(`build-push.yml`)에 넣지 않았다. 워크플로 파일은 수정하지 않았다.
 8. `docker-compose.yml`의 `worker`는 `WORKER_INFERENCE_BACKEND`가 셸에 남아 있으면 그 값으로 컨테이너가 생성된다(이번 작업 중 확인). 통합 스크립트(`shutdown.py` 등)는 `worker` 서비스를 이름으로 지정하므로 ONNX 시험에는 그 변수를 지정해야 한다.
 9. 시험이 `pg-phase2` 스택의 DB에 위반·작업 기록을 추가했다(위반 #3~#7 등). 볼륨은 유지했다.
+
+
+---
+
+## Stage 4-A 결과 (Terraform 코드 재구성·정적 검증, 2026-12-09)
+
+계획: `docs/STAGE4_DETAIL.md`(로컬), 결정: `DECISIONS.md` R-008. 대상 저장소: Infra `parking-guardian-infra` 브랜치 `redesign/stage4`(`main` `ec087e6` 에서 분기, **add 만 하고 커밋하지 않음**). **AWS 에는 접속하지 않았다.**
+
+### 변경 요약
+| 항목 | 내용 |
+|---|---|
+| 구조 | `terraform/{bootstrap, shared, modules/{network,data,cluster,platform,dns-record}, envs/{dev,prod}/{network,data,cluster,platform,dns-record}}`. 기존 코드는 `git mv` 로 옮기고 변수화(이력 유지) |
+| 환경 분리 | 폴더 = State 하나. backend key `<환경>/<묶음>/terraform.tfstate`, 이름 `pg-<환경>`, VPC 10.10/16(dev)·10.20/16(prod), 태그 `Project, Environment, ManagedBy, Stack` |
+| NAT·경로 | 경로표를 AZ 마다 하나로(network). `nat_gateway_mode` = dev `single`(1개), prod `per_az`(AZ마다, 같은 AZ 경로표만 연결) |
+| RDS | `db_multi_az` 변수(dev false, prod true), prod 삭제 보호 true·백업 7일 기본, dev 삭제 보호 false·백업 1일 기본(Free plan 제한 확인 후 조정) |
+| shared | OIDC Provider(thumbprint 제거), GitHub 역할 dev(ECR 푸시)·prod(ECR 읽기만), ECR(backend, frontend, worker), Hosted Zone(`prevent_destroy`, 하위 도메인), Budget(월 $20, 50/80/100%) |
+| 도메인 | `data` 의 ACM 인증서는 환경 호스트(dev=`dev.<영역>`, prod=`<영역>`), 검증 레코드는 shared Zone. ACM 검증 레코드의 반복 키를 "아는 값"으로 바꿈(plan 단계 오류 방지) |
+| 클러스터 관리자 | `admin_principal_arns` 로 access entry 명시(만든 사람 자동 관리자 비활성) |
+| 제거 | `inference` ECR·Pod Identity 역할·정책·변수·출력, `Phase="1"` 태그, `check-phase1-plan.py`, 구 계정 값, 모델 권한 중복 |
+| 추가 | Karpenter 서브넷 태그 자리, `scripts/check-static.py`, `scripts/check-plan.py`, `iam-examples/`(MFA 신뢰 정책, State 격리), README 전면 재작성(구축·삭제 순서, 남기는 것/지우는 것) |
+| 구 계정 로컬 파일 | 작업 폴더에 남아 있던 구 계정의 State·tfvars·plan·로그·`.terraform` 을 저장소 밖 `C:\parking_guardian\old-account-infra-local\` 로 **이동**(삭제 안 함, 신규 계정 작업에 쓰이지 않게 분리) |
+
+### 검증 결과 (모두 AWS 접속 없이)
+| 검증 | 결과 |
+|---|---|
+| `terraform fmt -check -recursive` | 통과 |
+| `terraform init -backend=false` + `validate` | **12개 폴더 모두 통과**(bootstrap, shared, dev×5, prod×5). provider: aws 6.75.0, helm 3.x. 잠금 파일에 windows_amd64·linux_amd64 해시 |
+| `terraform test`(mock provider) | network 6, cluster 7, data 4, shared 5 = **22개 통과**: 서브넷 대역, AZ별 경로표, /16 아닌 VPC·AZ 1개·잘못된 CIDR 거부, **dev NAT 1개·prod NAT 2개**, AZ 불일치 거부, 관리자 목록 비면 거부·세션 ARN 거부, dev Single-AZ·prod Multi-AZ, 큐 이름 접두어·FIFO, 예산 $20과 알림 50/80/100, ECR 3개(inference 없음)·태그 불변, prod 역할은 Environment prod 만 신뢰, 하위 도메인이 아닌 Zone 이름 거부 |
+| `scripts/check-static.py` | 통과(추적 파일 141개, 환경 폴더 10개): 12자리 ID·실제 형식 리소스 ID·구 계정 조각·`Phase` 태그·inference 0건, tfvars/backend.hcl/State/plan 미추적, 폴더 이름·backend key·`env`·`name_prefix`·태그·remote_state key 일치, 다른 환경 이름 혼입 없음, 모듈에 backend/provider 없음. 일부러 넣은 위반 5종은 모두 잡힘 |
+| `scripts/check-plan.py --self-test` | 통과(가짜 plan 으로 논리만 시험. **실제 plan 으로는 아직 실행하지 않음**) |
+
+### 한계·주의 (실제로 확인하지 못한 것)
+1. **`plan`/`apply` 는 실행하지 않았다.** mock provider 는 AWS 의 응답을 흉내 낼 뿐이라 실제 권한, 서비스 한도, Free plan 제한, provider 의 실제 동작(예: OIDC 에서 thumbprint 생략, access entry, Multi-AZ)은 확인하지 못했다.
+2. **신규 계정의 Free plan 자격, 크레딧, EKS·NAT 사용 가능 여부, 노드 인스턴스 타입 제한, RDS 백업 상한은 리소스 생성 전에 확인해야 한다.** 코드의 기본값(`m7i-flex.large`, prod 백업 7일 등)은 구 계정 경험과 설계값이며 검증되지 않았다.
+3. 구 계정에서 쓰던 Terraform State 는 신규 계정에 쓰지 않는다. 구조가 바뀌어서 `import`/State 이전도 필요 없다(새로 만든다).
+4. prod `cluster`·`platform` 은 `validate` 까지만 가능(앞 단계 State 가 있어야 plan 가능). 결정 대기: prod network/data 를 짧게 apply 해서 plan 을 확인할지.
+5. `data` 모듈에 `storage_alb_logs`(ALB 접근 로그 버킷)가 남아 있다. Config 의 Ingress 가 이 버킷 이름을 쓰는지 Stage 5 에서 확인하고 필요 없으면 제거한다.
+6. OIDC `sub` 형식(신형식 포함)은 Stage 6 에서 실제 토큰으로 확인해야 한다. prod 역할은 현재 ECR 읽기만 갖는다(승격 방식 확정 시 조정).
+7. ECR 수명 주기가 태그 있는 이미지를 10개만 유지하므로 prod 가 옛 이미지를 쓰는 동안 dev 가 많이 올리면 prod 이미지가 지워질 수 있다(Stage 6 에서 보호 규칙).
+8. Config 저장소는 수정하지 않았다. Config 의 `config.env`·`INFERENCE_BACKEND=http`·ALB 이름(`pg-<환경>` 필요)·ECR/도메인 값 정리는 Stage 5 필수 선행이다.
+9. AWS 접속, 모든 apply, DNS 변경, 유료 플랜 전환, Config 변경, main·develop 병합은 승인 없이 하지 않았다.
+
+### 남은 결정 / 사용자 준비
+`docs/STAGE4_DETAIL.md` §9 의 Q1~Q14 중 승인으로 정해진 것 외에, 다음이 남았다: ① 커밋·push 승인(Infra `redesign/stage4`), ② 관리자 access entry 방식 확인, ③ 태그 `Stack` 사용 확인, ④ prod plan 확장 여부, ⑤ ALB 로그 버킷 유지 여부, ⑥ 사용자 준비물(루트 MFA, IAM 사용자·역할 3개 생성, `pg-*` 프로필, Budget 이메일, 가비아 레코드 확인) 후 4-B(읽기 전용 확인) 승인.
+
+### 변수 관리 방식 변경 (R-011, 2026-12-09) — 코드·정적 검증까지, AWS 접속 없음
+- 모든 `variables.tf` 의 `default` 제거, 값은 폴더별 `terraform.tfvars`(Git 제외), 예제는 주석만. 하드코딩 13개 항목 변수화(값 동일). 환경 폴더가 모든 모듈 변수를 넘기도록 재생성. prod 설계 규칙 보호용 `guards.tf` 추가.
+- 검증: `fmt` 통과 / `validate` 12개 폴더 통과 / `terraform test` network 6, data 4, cluster 9, shared 5, dev/cluster 6, prod/cluster 7, prod/data 3 = 40개 통과 / `check-static.py` 통과(default 금지·예제 주석만·tfvars 값 유출 검사 추가) / `check-plan.py --self-test` 통과. `plan`/`apply` 는 실행하지 않았다(실제 AWS 응답 확인 안 됨).
+- 사용자가 직접 입력할 값: `shared` 의 `budget_alert_emails`, `envs/*/network` 의 `alb_ingress_cidrs`, `envs/*/cluster` 의 `eks_public_access_cidrs`(공인 IP/32), 선택: `admin_user_names`, `make-backend-hcl.py` 의 계정 ID.
+- 이후 `tests/` 폴더(mock 시험, 7개)는 사용자 요청으로 삭제했다. 위 `terraform test` 결과는 삭제 전 기록이며 더는 재현하지 않는다. 설계 규칙 보호는 `guards.tf`(prod precondition)와 `check-static.py` 가 맡는다.
+
+### Stage 4-A 마무리: 미해결 사항과 향후 개선 (2026-12-09)
+Stage 4-A(코드·정적 검증)는 여기서 마무리한다. 구조(폴더별 `terraform.tfvars`, default 없음)는 유지하며 공통 변수 파일 분리 등 추가 리팩터링은 하지 않는다.
+
+**미해결(Stage 4-B 이후, 별도 승인 필요)**
+1. 실제 AWS 확인 전부: `parking-guardian` 프로필이 신규 계정인지, Free plan/크레딧, EKS·NAT 사용 가능 여부, 노드 인스턴스 타입·RDS 백업 상한 제한. `plan`/`apply` 는 한 번도 실행하지 않았다.
+2. 사용자 입력 대기: `eks_public_access_cidrs`(dev/prod cluster, 비어 있음). `budget_alert_emails`, `alb_ingress_cidrs` 는 입력되어 있으나 의도한 값인지 확인 필요. 새 계정 ID(`make-backend-hcl.py`).
+3. 자동 관리자 선택(실행 중인 IAM 사용자 ARN 에서 이름 추출)은 시험 파일 삭제로 `plan` 에서 처음 확인된다. 루트·역할로 실행하면 `admin_user_names` 를 직접 적어야 한다.
+4. Config 저장소의 구 계정 값(`config.env`, `ingress.yaml` 의 ID), ALB 이름(`pg-<환경>`), ECR/도메인 값, ALB 로그 버킷 사용 여부는 Stage 5 에서 정리한다. Config 는 수정하지 않았다.
+5. GitHub OIDC `sub` 형식과 prod 역할 권한(현재 ECR 읽기만)은 Stage 6 에서 실제 토큰으로 확인한다.
+6. prod `cluster`·`platform` 은 앞 단계 State 가 있어야 `plan` 이 된다. prod 는 apply 하지 않는 방침.
+7. 이 문서의 이전 검증 수치(`terraform test` 등)는 `tests/` 삭제 전 기록이다.
+
+**향후 개선 후보(필요해질 때 검토)**
+- 같은 값(리전, 프로젝트 이름 등)이 폴더 12개의 tfvars 에 중복된다: 변경 시 전부 수정해야 한다(R-011 의 단점). 공통 변수 파일 분리는 하지 않기로 했다.
+- 단일 IAM 사용자 장기 키 방식의 보안 한계(R-010): 환경별 State 권한 분리 없음. 필요하면 MFA·역할 방식을 다시 검토한다.
+- ECR 수명 주기와 prod 이미지 보호(승격 방식), 개선 제안 P1~P6(로컬 `STAGE4_PREP.md`).
+- 설계 규칙 시험(mock 테스트)이 필요해지면 다시 작성한다.
