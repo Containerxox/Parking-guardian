@@ -4,6 +4,8 @@
 
 ## 현재 위치
 
+- **Stage 3a (ONNX 변환)**: **구현·검증 완료**, 브랜치 `redesign/stage3a`(Stage 2 최종 `91d97b4`에서 분기). 아래 "Stage 3a 결과" 절. 성능·정확도 비교는 Stage 3b(EC2). develop/main 병합·AWS 작업 없음.
+
 - **Stage 2 (CRA → Vite)**: **완료(사용자 승인 2026-12-09)**. react-router-dom 7.18.7 적용 포함(아래 "Stage 2 후속" 절), 브랜치 `redesign/stage2`(stage1에서 분기). 아래 "Stage 2 결과" 절 참조. develop/main 병합 안 함. AWS 변경·배포 없음. Stage 3은 시작하지 않음.
 
 - **Stage 0**: 완료.
@@ -231,8 +233,38 @@
 ---
 
 ## Stage 2 최종: react-router-dom 7.18.7 적용 (2026-12-09)
-- 커밋 `fix`: `react-router-dom` 7.8.2 → 7.18.7(같은 메이저, `react-router` 동반). `npm audit fix --force`는 쓰지 않고 `npm install react-router-dom@7.18.7`만 실행.
+- 커밋 `91d97b4`: `react-router-dom` 7.8.2 → 7.18.7(같은 메이저, `react-router` 동반). `npm audit fix --force`는 쓰지 않고 `npm install react-router-dom@7.18.7`만 실행.
 - 결과: `npm audit` **0건**(이전 high 2건), `npm run lint` 통과, `npm run build` 통과(JS 281.57 KB / gzip 85.49 KB, 이전 275.3 / 82.7 KB).
 - 새 이미지로 Compose 기동 후: 읽기 회귀 Chromium 20/20, WebKit 20/20, Firefox 20/20, 쓰기 9/9(Chromium), 실제 토큰 만료(401 → refresh 200 → 재시도 200) 통과. 시험 후 API 설정 복구.
 - 주의: Firefox 읽기 회귀가 **첫 실행에서 로그인 단계부터 실패**(로그인 후 `/`에 머무름, refresh 401)했고 **재실행에서 20/20 통과**. API를 방금 재기동한 직후였으나 원인은 확인하지 못했다(실패 당시 서버 로그가 재기동으로 사라짐). 재현되면 조사 필요.
 - 시험 준비: Compose 재기동 시 Moto(S3 에뮬레이터)가 비어 위반 사진이 사라져 있어 위반 #1·#2 사진을 샘플로 다시 넣고 위반 상태를 SQL로 `NOTIFIED`로 되돌렸다(로컬 에뮬레이터 DB).
+
+
+---
+
+## Stage 3a 결과 (ONNX 변환, 2026-12-09)
+
+상세: `benchmarks/onnx/README.md`, 원본 기록 `benchmarks/onnx/manifest.json`(Git 추적). 계획: `docs/STAGE3A_DETAIL.md`(로컬).
+
+### 변환 조건 (사용자 승인 A~H)
+동적 shape(batch·height·width), FP32, opset 17, simplify 끔, CPU. YOLOv5 소스 `yolov5/` 커밋 `4add2af`(스크립트가 불일치 시 중단). 기존 `.pt`를 그대로 사용, 재학습·교체 없음.
+
+### 결과
+| 모델 | 원본 | 변환 |
+|---|---|---|
+| 앞유리 (YOLOv5m, 클래스 `windshield`) | `default.pt` 42,223,828 B, SHA-256 `49037f79…2342f1a` | `default.onnx` 83,500,977 B, SHA-256 `073fb64a…`, 노드 597 |
+| 스티커 (YOLOv5l, 클래스 `Sticker`) | `last.pt` 370,118,202 B, SHA-256 `08ce8bdc…0ee52a`(옵티마이저 포함 체크포인트, `ema` 가중치로 변환) | `last.onnx` 184,537,176 B, SHA-256 `f5224a9c…`, 노드 670 |
+- 전체 해시는 manifest. 두 `.onnx`는 `backend/models/onnx/`(Git 제외).
+- 입력 `images [batch,3,height,width]`(동적), 출력 `output0 [batch,anchors,6]`(마지막 축은 그래프에 내부 이름으로 남고 실행 결과는 6). 메타데이터 stride=32, 클래스 이름 일치.
+- 원본 `.pt` 해시와 수정 시각은 변환 전후 동일(스크립트가 변환 전후 해시 대조, 임시 폴더에 복사해 변환).
+- **검증(`verify_onnx.py`, ONNX Runtime 1.32.0 `CPUExecutionProvider`만)**: 모델당 16개 점검 모두 통과: checker, opset, 입출력, 메타데이터, 해시, 정사각형 640×640, 직사각형 480×640·640×384, 작은 크롭 128×192, 배치 2(320×320), 실제 사진 letterbox 정사각형·직사각형. 각 출력 shape = `(batch, 기대 anchors, 6)`, 값은 유한(NaN/Inf 없음), float32.
+- 재현성: 같은 명령으로 다시 변환한 결과가 **바이트 단위로 동일**(SHA-256 같음, 노드 수·shape 같음). 이 환경에 한정.
+- 변환 환경(격리 venv `benchmarks/onnx/.venv`, Git 제외): Python 3.12.2, torch 2.14.1+cpu, torchvision 0.29.1+cpu, ultralytics 8.4.171, onnx 1.23.2, onnxruntime 1.32.0, numpy 2.5.2, opencv-python 5.0.0.93, protobuf 7.36.2. 전체 `pip freeze`는 `requirements.lock.txt`. 변환·검증 소요: 변환 약 36초.
+- 변경하지 않은 것: `backend/` 코드·`requirements.txt`·Dockerfile·Config·Infra, `backend/venv`.
+
+### 미해결·한계
+1. **성능·정확도·판정 일치율은 측정하지 않았다**(Stage 3b). 출력이 "실행되고 shape가 맞다"는 것이 PyTorch와 같은 결과라는 뜻은 아니다.
+2. 출력은 NMS 전의 원시 예측이다. NMS·letterbox·좌표 복원은 Stage 3b의 어댑터에서 현재 규칙과 같게 구현해야 한다.
+3. onnxruntime 1.32.0 + numpy 2.5.2 조합은 이 PC에서만 확인했다. 운영 Worker 이미지(Linux, 다른 CPU)에서는 3b에서 다시 확인해야 한다.
+4. 변환 결과가 이 환경에서만 바이트 동일하다(다른 OS·패키지 버전에서 해시가 같다는 보장 없음).
+5. 모델 파일·가상환경은 Git에 없다(`.gitignore`): 다른 PC에서는 `.pt`를 준비해야 한다.

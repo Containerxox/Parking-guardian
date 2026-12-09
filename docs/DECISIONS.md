@@ -14,6 +14,13 @@
 - dev 서버 proxy는 `changeOrigin: false`로 Host를 유지한다. 기본값(true 동작)이면 백엔드가 만드는 이미지 URL이 백엔드 주소로 나와 개발 서버를 우회했다(시험으로 확인).
 - 결과: 측정·검증은 `docs/measurements/stage2/RESULTS.md`.
 
+## R-005. Stage 3a ONNX 변환 조건 — **결정** (2026-12-09, 사용자 A~H 승인)
+- 채택: 동적 shape(batch·height·width), FP32, opset 17, simplify 끔, CPU. 격리 환경 `benchmarks/onnx/.venv`, 출력 `backend/models/onnx/`(Git 제외), 스크립트·README·manifest·requirements 고정 목록은 Git 추적.
+- 이유: 현재 PyTorch 경로(AutoShape)는 32의 배수 직사각형 입력을 쓰므로, 정적 640×640은 전처리와 연산량이 달라 3b 비교가 공정하지 않다. simplify는 변환 결과를 가공하지 않은 기준 파일로 두기 위해 껐다(ORT가 로드 시 자체 최적화를 하며 슬림 효과는 3b에서 별도 변형으로 비교 가능).
+- 대안(미채택): 정적 640, simplify 켬, FP16, INT8, NMS 포함 그래프.
+- 보류: `onnxruntime`을 `backend/requirements`에 넣는 일은 3b에서 결정.
+- 결과: `PROGRESS.md` Stage 3a 결과, `benchmarks/onnx/manifest.json`.
+
 ## R-004. 개발 서버 `localhost`와 `127.0.0.1` 접속 차이 — **원인 확인** (2026-12-09)
 - 현상: `npm run dev`로 띄운 Vite 개발 서버가 `http://localhost:3000`에서는 열리고 `http://127.0.0.1:3000`에서는 연결이 거부된다(`curl` 종료 코드 7).
 - 원인: Vite의 `server.host` 기본값은 `"localhost"`이고, Node.js가 `localhost`를 DNS 조회한 결과의 **첫 주소**(이 PC에서는 IPv6 `::1`)에만 바인딩한다. `netstat`에서 `[::1]:3000`만 LISTENING이고 `127.0.0.1:3000`은 없었다. Node 기본 조회 순서는 `verbatim`(OS가 준 순서 그대로)이며 이 PC의 `localhost`는 `[::1, 127.0.0.1]` 순서로 조회된다.
