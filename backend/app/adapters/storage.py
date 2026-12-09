@@ -3,7 +3,7 @@
 The database stores only the object key, which is already laid out like an S3 key. Both adapters
 expose the same three methods (save / read / exists) and raise FileNotFoundError for a missing key,
 so the API code does not know which one is behind `adapters.storage()`. Phase 2 adds save_new
-(create only, never replace) for the inbox; save keeps overwriting as Phase 1 expects.
+(create only, never replace) for the inbox; save overwrites (evidence photos).
 
     STORAGE_BACKEND=local   IMAGE_STORAGE_DIR           (python wsgi.py, docker compose)
     STORAGE_BACKEND=s3      S3_BUCKET [S3_PREFIX]       (EKS; credentials come from the environment,

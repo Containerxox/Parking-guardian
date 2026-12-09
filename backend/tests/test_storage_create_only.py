@@ -2,7 +2,7 @@
 
 The inbox key is derived from (machine, event_id) alone, so a second write to the same key is either a retry of
 the same photo or a device bug. Either way the stored photo must never be replaced silently: save_new returns
-False and the caller compares the bytes. Phase 1's save() (overwrite) is unchanged.
+False and the caller compares the bytes. save() (overwrite) is unchanged.
 """
 import threading
 
@@ -39,7 +39,7 @@ def test_local_save_new_has_exactly_one_winner_under_concurrency(tmp_path):
     assert storage.read(KEY) == f"photo-{winners[0]}".encode()   # whole content of the winner, never a mix
 
 
-def test_local_save_still_overwrites_for_phase1(tmp_path):
+def test_local_save_still_overwrites(tmp_path):
     storage = LocalImageStorage(str(tmp_path))
     storage.save("violations/x.jpg", b"a")
     storage.save("violations/x.jpg", b"b")

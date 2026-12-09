@@ -15,7 +15,7 @@ failure (the job stays pending_publish and the relay retries with backoff, desig
 retry beyond a bounded number of attempts inside one boto3 call.
 
 Two implementations: SqsJobQueue (SQS FIFO) and FakeJobQueue (in memory, for local runs and tests).
-QUEUE_BACKEND=none (the default) builds nothing, so the Phase 1 synchronous path is unchanged.
+QUEUE_BACKEND=none (the default) builds nothing: the API then answers 404 on /device/detection-jobs.
 """
 import itertools
 import json
@@ -83,7 +83,7 @@ def _sent_at(attributes: dict) -> datetime | None:
 
 class SqsJobQueue:
     """SQS FIFO queue. `client` is injectable for tests; otherwise boto3 is imported on first use, so the
-    local and Phase 1 configurations never need SQS settings."""
+    local configurations never need SQS settings."""
 
     def __init__(self, queue_url: str, dlq_url: str = "", client=None, region: str | None = None,
                  max_attempts: int = 3):
@@ -377,7 +377,7 @@ class FakeJobQueue:
 
 
 def build_queue(config):
-    """QUEUE_BACKEND: none (default, Phase 1: no queue) | fake (in memory) | sqs (SQS FIFO)."""
+    """QUEUE_BACKEND: none (default: no queue) | fake (in memory) | sqs (SQS FIFO)."""
     backend = (config.get("QUEUE_BACKEND") or "none").lower()
     if backend == "none":
         return None

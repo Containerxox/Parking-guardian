@@ -295,7 +295,7 @@ def test_fake_can_fail_receive_and_delete(fake):
 
 # --- selection ------------------------------------------------------------------------------------------
 
-def test_build_queue_is_off_by_default_so_phase1_is_unchanged():
+def test_build_queue_is_off_by_default():
     assert build_queue({"QUEUE_BACKEND": "none"}) is None
     assert build_queue({}) is None
     assert isinstance(build_queue({"QUEUE_BACKEND": "fake"}), FakeJobQueue)

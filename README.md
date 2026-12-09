@@ -15,8 +15,10 @@
 | 단계 | 구조 | 상태 |
 |---|---|---|
 | Prototype | Flask API와 AI 추론이 한 프로세스 안에서 동작 | 태그 `prototype-v1` |
-| Phase 1 | API와 AI 추론 서비스를 분리하고 HTTP로 동기 호출 | 구현 완료 |
-| Phase 2 | S3와 SQS FIFO 큐로 사진 접수와 AI 판정을 분리하는 비동기 구조 | 구현 완료, 현재 배포 기준 |
+| Phase 1 | API와 AI 추론 서비스를 분리하고 HTTP로 동기 호출 | 태그 `phase1-final` |
+| Phase 2 | S3와 SQS FIFO 큐로 사진 접수와 AI 판정을 분리하는 비동기 구조 | 이 브랜치의 코드. 정리 직전 상태는 태그 `phase2-final` |
+
+Prototype과 Phase 1 코드는 이 브랜치에서 제거했습니다. 필요하면 위 태그로 확인할 수 있습니다.
 
 ## 주요 기능
 
@@ -86,7 +88,7 @@
 | 장비 | Raspberry Pi, picamera2, 차량 점유 판정용 YOLO26s(NCNN) |
 | 관측 | prometheus-client |
 | 테스트 | pytest(`backend/tests`, `device/`) |
-| CI | GitHub Actions: 이미지 4개(backend, inference, worker, frontend) 빌드 후 ECR 푸시, Config 레포의 이미지 태그 갱신. 인증은 GitHub OIDC |
+| CI | GitHub Actions: 이미지 3개(backend, worker, frontend) 빌드 후 ECR 푸시, Config 레포의 이미지 태그 갱신. 인증은 GitHub OIDC |
 
 ## 시스템 아키텍처
 
@@ -96,17 +98,14 @@
 |---|---|
 | Frontend | 운영자와 회사 관리자 화면 |
 | Backend API | 인증, Tenant 격리, 장비 사진 접수, 위반 관리 |
-| Inference Service (Phase 1) | AI 판정만 수행하는 별도 서비스. API가 HTTP로 호출 |
-| Outbox Relay (Phase 2) | DB에 남은 미전송 작업을 큐로 보내고 DLQ를 정리 |
-| Judge Worker (Phase 2) | 큐에서 작업을 꺼내 AI 판정, 위반 저장, 알림 처리 |
+| Outbox Relay | DB에 남은 미전송 작업을 큐로 보내고 DLQ를 정리 |
+| Judge Worker | 큐에서 작업을 꺼내 AI 판정, 위반 저장, 알림 처리 |
 | PostgreSQL | 회사, 장비, 위반, 작업(Job) 상태의 기준 저장소 |
 | S3 / SQS | 사진 보관 / 판정 작업 전달 |
 
 ### 처리 흐름
 
-**Phase 1 (동기).** 장비가 `POST /device/detections`로 사진을 보내면 API가 추론 서비스를 HTTP로 호출하고, 판정이 끝나야 응답합니다. 추론 서비스가 감당하지 못하면 요청을 즉시 거절(503)합니다.
-
-**Phase 2 (비동기).** 장비가 `POST /device/detection-jobs`로 사진을 보내면 접수와 판정을 분리합니다.
+장비가 `POST /device/detection-jobs`로 사진을 보내면 접수와 판정을 분리합니다. 판정은 응답에 없고 202(접수됨)만 돌려줍니다.
 
 ```text
 장비 --사진--> API
@@ -135,19 +134,15 @@ SQS --> Judge Worker: 작업 선점 -> YOLO 판정 -> 사건 묶기 -> 위반 �
 │  │  ├─ models/            DB 모델
 │  │  ├─ services/          위반 상태 전이, 사건 묶기, 알림, Phase 2 ingest / relay / worker
 │  │  └─ adapters/          AI 추론, 이미지 저장(local, S3), 큐(SQS), 알림 발송
-│  ├─ inference_service/    Phase 1 AI 추론 서비스
 │  ├─ migrations/           Alembic 마이그레이션
-│  ├─ scripts/              장비 흉내(send_detection.py), 측정 도구
 │  ├─ tests/                pytest
-│  └─ Dockerfile            멀티 타깃: api / inference / prototype(Worker 겸용)
+│  └─ Dockerfile            멀티 타깃: api(API, Relay) / worker(Judge Worker)
 ├─ frontend/                React 화면 (운영자용, 회사 관리자용)
 ├─ device/                  Raspberry Pi 클라이언트와 PC 시뮬레이터
 ├─ docker/                  PostgreSQL 초기화, ElasticMQ 설정
 ├─ integration/phase2/      Phase 2 통합 시험 스크립트
 ├─ docs/                    ADR, 설계·API 문서, 측정 기록
-├─ docker-compose.yml           Prototype 구조 (DB + Backend + Frontend)
-├─ docker-compose.phase1.yml    Phase 1 오버레이 (API와 추론 서비스 분리)
-└─ docker-compose.phase2.yml    Phase 2 로컬 통합 스택 (S3/SQS 에뮬레이터 포함)
+└─ docker-compose.yml       로컬 스택 (PostgreSQL, S3/SQS 에뮬레이터, API, Relay, Worker, Frontend)
 ```
 
 ## 로컬 실행 방법
@@ -166,7 +161,7 @@ SQS --> Judge Worker: 작업 선점 -> YOLO 판정 -> 사건 묶기 -> 위반 �
 |---|---|
 | `SECRET_KEY`, `JWT_SECRET` | 서명 키. 로컬 개발에서는 임의 값 사용, 서버에서는 반드시 변경 |
 | `DATABASE_URL` | 미설정 시 `backend/instance/` 아래 SQLite. PostgreSQL이면 `postgresql+psycopg://...` |
-| `INFERENCE_BACKEND` | `yolo`(실제 모델), `mock`, `http`(Phase 1 추론 서비스 호출) |
+| `INFERENCE_BACKEND` | `yolo`(실제 모델, Worker), `mock`(테스트), `none`(모델을 쓰지 않는 API와 Relay) |
 | `STORAGE_BACKEND` | `local`(기본) 또는 `s3`(`S3_BUCKET` 필요) |
 | `QUEUE_BACKEND` | `sqs`일 때 Phase 2 비동기 경로 사용(`SQS_QUEUE_URL`, `SQS_DLQ_URL` 필요) |
 | `SEED_DEMO_DATA` | `1`이면 시작 시 데모 계정과 장비 생성 |
@@ -195,42 +190,36 @@ npm start                              # http://localhost:3000
 
 AI 모델까지 쓰려면 `backend/README.md`의 "처음 한 번" 절차(torch, YOLOv5 설치)를 따르세요.
 
-### 방법 2. Docker Compose (Prototype 구조)
+### 방법 2. Docker Compose (Phase 2 전체 스택)
 
 ```powershell
-docker compose up -d --build     # PostgreSQL, Backend, Frontend. 처음 빌드는 오래 걸립니다
-docker compose logs -f backend
-docker compose down              # 정지 (데이터까지 지우려면 down -v)
+docker compose up -d --build     # PostgreSQL, S3(Moto)와 SQS(ElasticMQ) 에뮬레이터, API, Relay, Worker, Frontend
+docker compose ps
+docker compose down -v           # 정지하고 이 스택의 데이터까지 삭제
 ```
 
-- 화면 http://127.0.0.1:8080, API http://127.0.0.1:5000/api/v1
-- 이 방식은 실제 모델 파일(`backend/models/`)과 `yolov5/` 폴더를 전제로 합니다. 모델 없이 띄우려면 `INFERENCE_BACKEND=mock`을 환경변수로 지정하세요.
+- 화면 http://127.0.0.1:8080, API http://127.0.0.1:15000/api/v1, PostgreSQL 127.0.0.1:15432
+- AWS에 연결되지 않습니다. S3와 SQS는 에뮬레이터이고 자격 증명은 로컬용 더미입니다.
+- Worker는 실제 YOLO 모델(`backend/models/`)과 저장소 루트의 `yolov5/` 폴더를 전제로 합니다. 처음 빌드는 torch 때문에 오래 걸립니다.
+- 컨테이너 이름과 네트워크 이름이 `pg-phase2`로 시작하는 것은 `integration/phase2/`의 시험 스크립트가 이 이름으로 찾기 때문입니다.
 
-### Phase 1 / Phase 2 구조 실행 (선택)
+> 방법 1(Docker 없이 실행)은 관리자 화면과 API만 확인할 수 있습니다. 사진 접수와 판정은 큐와 Worker가 있어야 동작하므로 방법 2를 쓰세요.
+
+### 장비 없이 사진 접수 시험
 
 ```powershell
-# Phase 1: API와 추론 서비스 분리
-docker compose -f docker-compose.yml -f docker-compose.phase1.yml up -d --build
-
-# Phase 2: S3(Moto)와 SQS(ElasticMQ) 에뮬레이터 + API, Relay, Worker. AWS에 연결되지 않습니다
-docker compose -f docker-compose.phase2.yml up -d --build
-docker compose -f docker-compose.phase2.yml down -v
+# 방법 2로 스택을 띄운 뒤 (PC 시뮬레이터가 Phase 2 비동기 프로토콜로 사진을 보냅니다)
+backend\venv\Scripts\python device\pc_event_test.py --server http://127.0.0.1:15000/api/v1 --speed 1 --timeline "backend/uploads/sample_f.jpg:60,backend/uploads/sample_e.jpg:700,backend/uploads/sample_f.jpg:90"
 ```
 
-Phase 2 스택의 API는 http://127.0.0.1:15000 에서 접속합니다. Worker는 실제 YOLO 모델(`backend/models/`)을 사용합니다.
-
-### 장비 없이 업로드 시험
-
-```powershell
-cd backend
-python scripts\send_detection.py uploads\sample_b.jpg --repeat 2   # 스티커 없는 차량을 2번 보내 위반 확정을 확인 (Phase 1 / Prototype 경로)
-```
+판정과 위반은 응답이 아니라 관리자 화면이나 DB에서 확인합니다. 자동 시험은 `integration/phase2/`에 있습니다.
 
 ### 테스트
 
 ```powershell
 cd backend
 python -m pytest tests -q        # 기본은 SQLite와 mock 추론이라 Docker도 torch도 필요 없습니다
+# PostgreSQL(운영과 같은 DB)로 돌리려면: docker compose up -d db 후 TEST_DATABASE_URL, TEST_MIGRATION_DATABASE_URL 지정 (backend/tests/conftest.py 머리말 참고)
 cd ..
 python -m pytest device -q       # 장비 클라이언트 테스트
 ```

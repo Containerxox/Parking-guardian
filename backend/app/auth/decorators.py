@@ -109,7 +109,7 @@ def touch_heartbeat(machine: Machine) -> None:
     """Record a heartbeat, but never move the signal time backwards (decision 2026-11-02).
 
     A photo received a moment after this heartbeat read the clock may already have stored a later time (Phase 2
-    ingest, or a Phase 1 photo). The conditional UPDATE is evaluated after any row lock it waits for, so the
+    ingest). The conditional UPDATE is evaluated after any row lock it waits for, so the
     later value wins on PostgreSQL too. The caller commits, as before."""
     from sqlalchemy import or_, update
 

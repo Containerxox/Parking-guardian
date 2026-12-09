@@ -1,6 +1,6 @@
 """Phase 2 confirm commands carried by the heartbeat (ADR 0019 decision 8; design 6.9, 6.10).
 
-    POST /device/heartbeat   {session_id?, occupied?, last_seq?, acked_commands?}   (body optional: Phase 1 sends none)
+    POST /device/heartbeat   {session_id?, occupied?, last_seq?, acked_commands?}   (body optional)
     200 {ok, server_time, violation_active, commands: [{command_id, type, session_id, due_at, expires_at}]}
 
 Lifecycle: pending (worker) -> delivered (put in a heartbeat response; repeated on every heartbeat until done,
@@ -54,9 +54,9 @@ def pending_command(app, send, worker):
     return session, command.command_id
 
 
-# --- Phase 1 compatibility -----------------------------------------------------------------------------
+# --- a heartbeat without a body -------------------------------------------------------------------------
 
-def test_phase1_heartbeat_without_a_body_still_works(app, client):
+def test_heartbeat_without_a_body_still_works(app, client):
     response = client.post(f"{API}/device/heartbeat", headers={"X-Device-Key": dev_api_key(GANGNAM)})
     assert response.status_code == 200
     body = response.get_json()

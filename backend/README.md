@@ -15,11 +15,10 @@ backend/
 │  ├─ models/              Table 11개 (companies, admins, parking_lots, admin_parking_lots, ...)
 │  ├─ auth/                JWT, 비밀번호, require_auth / require_device, Tenant 범위 규칙
 │  ├─ api/                 /api/v1 라우트
-│  ├─ services/            Violation 상태 전이, 알림 대상 결정, Audit Log
-│  ├─ adapters/            추론(YOLOv5 / mock), 이미지 저장(로컬), 알림 발행(동기)
-│  └─ cli.py               flask seed
+│  ├─ services/            Violation 상태 전이, 알림 대상 결정, Audit Log, 사진 접수(ingest), Worker, Relay
+│  ├─ adapters/            추론(YOLOv5 / mock / none), 이미지 저장(로컬, S3), 큐(SQS), 알림 발행
+│  └─ cli.py               flask seed, judge-worker, outbox-relay, jobs redrive
 ├─ migrations/             Alembic. 시작 시 flask db upgrade 로 적용
-├─ scripts/send_detection.py   장비(Raspberry Pi) 역할의 업로드 스크립트
 ├─ tests/                  pytest
 ├─ uploads/                실제 모델 확인용 샘플 사진 3장
 └─ models/                 default.pt(앞유리), last.pt(스티커). Git 제외
@@ -33,7 +32,7 @@ python -m venv venv
 .\venv\Scripts\Activate
 pip install -r requirements.txt
 
-# AI 추론까지 쓰려면 (없으면 INFERENCE_BACKEND=mock 으로 실행)
+# Worker 의 AI 추론까지 쓰려면 (API 만 쓸 때는 필요 없다. 없으면 INFERENCE_BACKEND=mock)
 # 확인된 조합: torch 2.14.1+cpu, torchvision 0.29.1+cpu, yolov5 commit 4add2af
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 git clone https://github.com/ultralytics/yolov5 ..\yolov5
@@ -52,49 +51,59 @@ cd backend
 python wsgi.py                  # http://127.0.0.1:5000
 ```
 
+API 는 모델을 읽지 않는다(`INFERENCE_BACKEND=none`). 사진 판정은 큐를 읽는 Worker(`flask judge-worker`)가 한다. 사진 접수부터 판정까지 보려면 아래 "Docker Compose로 전체 실행"을 쓴다.
+
 설정은 `backend/.env` 로 바꾼다. 항목은 `.env.example` 참고. 기본 DB는 `instance/parking_guardian.db` (SQLite) 이고, `DATABASE_URL` 을 주면 PostgreSQL을 쓴다.
 
 ## Docker Compose로 전체 실행
 
-Python, Node.js, torch를 설치하지 않고 DB, Backend, Frontend를 한 번에 띄운다. Docker Desktop이 켜져 있어야 한다.
+Python, Node.js, torch를 설치하지 않고 PostgreSQL, S3·SQS 에뮬레이터, API, Relay, Worker, Frontend를 한 번에 띄운다. Docker Desktop이 켜져 있어야 한다. AWS에는 연결되지 않는다.
 
 ```powershell
 cd C:\parking_guardian\capston
-docker compose up -d --build     # 처음 빌드는 torch를 내려받느라 몇 분 걸린다
-docker compose ps                # backend 가 healthy 가 되면 준비 완료
-docker compose logs -f backend   # 데모 계정과 장비 키가 여기에 출력된다
+docker compose up -d --build     # 처음 빌드는 Worker 의 torch 때문에 몇 분 걸린다
+docker compose ps                # api 가 healthy 가 되면 준비 완료
+docker compose logs -f api       # 데모 계정이 여기에 출력된다
 docker compose down              # 정지. 데이터까지 지우려면 down -v
 ```
 
 | 주소 | 내용 |
 |---|---|
-| http://127.0.0.1:8080 | 화면. `/api/` 로 시작하는 요청은 nginx가 Backend로 넘긴다 |
-| http://127.0.0.1:5000 | Backend API 직접 접근. `scripts\send_detection.py` 가 기본으로 쓰는 주소 |
+| http://127.0.0.1:8080 | 화면. `/api/` 로 시작하는 요청은 nginx가 API로 넘긴다 |
+| http://127.0.0.1:15000 | API 직접 접근 |
+| 127.0.0.1:15432 | PostgreSQL (사용자 `parking`, DB `pg_phase2`) |
 
-- 준비물: `backend\models\default.pt`, `backend\models\last.pt`, 저장소 루트의 `yolov5\` 폴더. 모델 없이 띄우려면 `$env:INFERENCE_BACKEND = "mock"` 을 주고 실행한다.
+- 준비물: `backend\models\default.pt`, `backend\models\last.pt`(Worker 가 읽는다), 저장소 루트의 `yolov5\` 폴더.
 - 시작할 때 DB 마이그레이션과 데모 데이터 입력이 자동으로 된다(`MIGRATE_ON_START=0` 이면 건너뛴다. Kubernetes 에서는 배포 전 Job 이 한 번만 실행한다).
-- 컨테이너가 뜨면 바로 모델을 읽기 시작한다(`gunicorn.conf.py` 의 워커 훅). 읽는 약 30초 동안 `/readyz` 는 503 이고, 그 뒤 사진 1장은 약 1초다.
-- `python wsgi.py` 와 같은 5000번 포트를 쓴다. 둘을 같이 띄우려면 `$env:BACKEND_PORT = "5050"` 처럼 포트를 바꾼다. 화면 포트는 `FRONTEND_PORT`.
-- 위반 사진은 `backend_storage` volume에 저장된다.
+- Worker 는 시작할 때 모델을 먼저 읽고(약 30초) 그 뒤에 메시지를 받는다.
+- 프로젝트 이름이 `pg-phase2` 인 것은 `integration/phase2/` 시험 스크립트가 컨테이너와 네트워크를 이 이름으로 찾기 때문이다.
 
 ## PostgreSQL로 실행
 
-운영 환경과 같은 DB로 돌려 보려면 저장소 루트의 `docker-compose.yml` 로 PostgreSQL 16을 띄운다.
+운영 환경과 같은 DB로 돌려 보려면 저장소 루트의 `docker-compose.yml` 로 PostgreSQL 16만 띄운다.
 
 ```powershell
 cd C:\parking_guardian\capston
-docker compose up -d db          # 127.0.0.1:5432, 개발용 DB와 테스트용 DB가 함께 만들어진다
+docker compose up -d db          # 127.0.0.1:15432. 개발용 DB(pg_phase2)와 테스트용 DB 두 개가 함께 만들어진다
 
 cd backend
-$env:DATABASE_URL = "postgresql+psycopg://parking:parking_dev_password@127.0.0.1:5432/parking_guardian"
+$env:DATABASE_URL = "postgresql+psycopg://parking:phase2_local_only@127.0.0.1:15432/pg_phase2"
 flask --app wsgi db upgrade
 flask --app wsgi seed
 python wsgi.py
 ```
 
+테스트를 PostgreSQL로 돌릴 때(개발용 DB는 건드리지 않는다):
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://parking:phase2_local_only@127.0.0.1:15432/parking_guardian_test"
+$env:TEST_MIGRATION_DATABASE_URL = "postgresql+psycopg://parking:phase2_local_only@127.0.0.1:15432/parking_guardian_migtest"
+python -m pytest tests -q
+```
+
 - 주소는 `localhost` 가 아니라 `127.0.0.1` 로 쓴다. 이 PC에서 `localhost` 는 연결 한 번에 1분 넘게 걸렸다 (IPv6 주소를 먼저 시도하는데 컨테이너 포트는 IPv4에만 열려 있다).
 - PostgreSQL 사용자 이름은 `pg_` 로 시작할 수 없다. 그래서 기본 사용자는 `parking` 이다.
-- 계속 PostgreSQL을 쓰려면 `backend/.env` 에 `DATABASE_URL` 을 적어 둔다.
+- 테스트용 DB 두 개는 데이터 볼륨을 처음 만들 때만 생긴다(`docker/postgres/init/`).
 - 정지는 `docker compose down`, 데이터까지 지우려면 `docker compose down -v`.
 
 ## 데모 계정
@@ -111,15 +120,9 @@ python wsgi.py
 
 ## 장비 업로드 흉내
 
-```powershell
-python scripts\send_detection.py uploads\sample_b.jpg --repeat 2          # 강남 주차장 장비, 2번 연속이라 위반 확정
-python scripts\send_detection.py uploads\sample_b.jpg --serial RPI-A-PANGYO-01 --zone B-01 --repeat 2
-python scripts\send_detection.py --heartbeat
-```
+실제 장비용 스크립트는 `device/pi_client.py` 에 있다. PC에서는 `device/pc_event_test.py` 로 사진 타임라인을 장비처럼 보낼 수 있다(`device/README.md`). 서버는 사진을 받으면 202만 돌려주고, 판정은 Worker 가 한다.
 
-실제 장비용 스크립트는 `device/pi_client.py` 에 있다. PC에서 `--image` 옵션으로 같은 시험을 할 수 있다.
-
-데모 장비 시리얼: `RPI-A-GANGNAM-01`, `RPI-A-PANGYO-01`, `RPI-A-SUWON-01`, `RPI-B-HQ-01`, `RPI-B-LOGIS-01`. `--serial` 만 주면 로컬 고정 키(`pgk_dev_<serial>`)를 쓴다. 서버가 `SEED_DEVICE_KEY_SECRET` 으로 시드됐다면 `--key <flask device-key 결과>` 를 준다(`scripts/measure.py` 도 같다).
+데모 장비 시리얼: `RPI-A-GANGNAM-01`, `RPI-A-PANGYO-01`, `RPI-A-SUWON-01`, `RPI-B-HQ-01`, `RPI-B-LOGIS-01`. 로컬 고정 키는 `pgk_dev_<serial>` 이다. 서버가 `SEED_DEVICE_KEY_SECRET` 으로 시드됐다면 `flask device-key <serial>` 결과를 `--key` 로 준다.
 
 장비는 1분마다 사진을 올리므로, 서버는 같은 장비의 연속된 판정을 하나의 사건으로 묶는다 (주차 한 번 = 위반 한 건). 규칙은 `app/services/detections.py` 에 있다.
 
