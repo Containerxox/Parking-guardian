@@ -126,6 +126,47 @@ def command(session, offset_due=60, offset_expires=600, at=0, command_id=None):
             "expires_at": (base + timedelta(seconds=offset_expires)).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
+# --- when the device sends a photo (occupancy rules; these were tested on the synchronous runner before it was removed) ---
+
+def test_empty_space_sends_only_heartbeats(tmp_path):
+    runner, clock, camera, server, outbox = make(tmp_path, [False] * 100)
+    run_until(runner, clock, 300)
+    assert server.attempts == [] and outbox.items() == []
+    assert len(server.heartbeats) == 5 and [t for t, _ in server.heartbeats[:2]] == [0, 60]
+    assert runner.occupied is False and camera.led is False
+
+
+def test_arrival_sends_one_arrived_photo_three_frames_after_the_car_appears(tmp_path):
+    # frames 0 and 5 s empty, then occupied: the third occupied frame (20 s) confirms the arrival
+    runner, clock, camera, server, outbox = make(tmp_path, [False, False] + [True] * 100)
+    run_until(runner, clock, 59)
+    assert server.events() == ["arrived"] and server.attempts[0][0] == 20
+    assert runner.occupied is True and camera.shots == 1
+
+
+def test_a_staying_car_costs_one_arrived_photo_and_a_refresh_every_ten_minutes(tmp_path):
+    runner, clock, camera, server, outbox = make(tmp_path, [True] * 1000)
+    run_until(runner, clock, 1300)
+    assert [(t, meta["event"]) for t, meta, _ in server.attempts] == [(10, "arrived"), (610, "refresh"), (1210, "refresh")]
+    assert len(server.heartbeats) == 22                                   # 0, 60, ..., 1260
+    assert [meta["seq"] for _, meta, _ in server.attempts] == [1, 2, 3]   # one session, numbered in order
+
+
+def test_leaving_sends_left_after_six_empty_frames_and_the_led_follows_the_server(tmp_path):
+    runner, clock, camera, server, outbox = make(tmp_path, [True] * 10 + [False] * 100)
+    server.violation_active = True
+    run_until(runner, clock, 70)
+    assert camera.led is True                          # the server said a violation is open (Heartbeat at 60 s)
+    run_until(runner, clock, 200)
+    events = [(t, meta["event"]) for t, meta, _ in server.attempts]
+    assert [e for _, e in events] == ["arrived", "left"]
+    assert events[1][0] == 75                           # occupied frames 0..45, empty from 50: the 6th empty frame is 75 s
+    assert runner.occupied is False
+    server.violation_active = False
+    run_until(runner, clock, 260)
+    assert camera.led is False                         # the next Heartbeat reports the episode closed
+
+
 # --- outbox: stored before sending, identical on every retry ------------------------------------------------
 
 def test_photo_is_in_the_outbox_before_the_first_send_attempt(tmp_path):

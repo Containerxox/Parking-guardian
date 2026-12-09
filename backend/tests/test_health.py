@@ -43,3 +43,31 @@ def test_warm_up_hook_is_a_no_op_for_mock(app):
 
     warm_up_inference(app)
     assert app.extensions["pg_inference"].state == "ready"
+
+
+def test_readyz_is_503_when_the_database_is_down(app, client, monkeypatch):
+    """The readiness probe must take the process out of rotation when it cannot reach PostgreSQL."""
+    from app.extensions import db
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db.session, "execute", broken)
+
+    response = client.get(f"{API}/readyz")
+
+    assert response.status_code == 503
+    assert response.get_json()["database"] == "error" and response.get_json()["status"] == "unavailable"
+
+
+def test_readyz_of_a_process_that_never_runs_the_model_depends_on_the_database_only(app, client):
+    """INFERENCE_BACKEND=none (API and Relay): ready at once, no model state to wait for."""
+    from app.adapters.inference import NoInference
+
+    app.extensions["pg_inference"] = NoInference()
+
+    response = client.get(f"{API}/readyz")
+
+    assert response.status_code == 200
+    assert response.get_json() == {"status": "ok", "database": "ok", "inference": "ready"}
+

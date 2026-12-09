@@ -42,6 +42,21 @@ def fake_worker(app, workers=1, threads=4):
     return SimpleNamespace(app=SimpleNamespace(wsgi=lambda: app), cfg=SimpleNamespace(workers=workers, threads=threads))
 
 
+# --- which adapter INFERENCE_BACKEND builds -------------------------------------
+
+def test_the_backend_setting_picks_the_adapter():
+    from app.adapters.inference import MockInference
+
+    assert isinstance(build_inference({"INFERENCE_BACKEND": "mock", "MOCK_INFERENCE_VERDICT": "violation"}),
+                      MockInference)
+    yolo = build_inference({"INFERENCE_BACKEND": "yolo", "YOLOV5_DIR": "yolov5", "WINDOW_MODEL_PATH": "w.pt",
+                            "STICKER_MODEL_PATH": "s.pt", "WINDOW_CLASS_NAME": "car_window", "WINDOW_CONF": 0.25,
+                            "STICKER_CONF": 0.5, "INFERENCE_IMAGE_SIZE": 640, "TORCH_NUM_THREADS": 2})
+    assert isinstance(yolo, YoloInference)
+    assert yolo.state == "cold"          # nothing is loaded just by building it
+    assert yolo.torch_threads == 2       # the Worker's thread setting reaches the model
+
+
 # --- the API never loads a model ------------------------------------------------
 
 def test_the_none_backend_builds_a_model_free_adapter():
