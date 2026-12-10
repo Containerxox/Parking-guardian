@@ -18,7 +18,7 @@
 #       update-config 가 모든 빌드를 기다리므로 **세 이미지 모두의 태그 갱신이 멈춘다**.
 # worker 빌드는 YOLOv5 소스를 두 번째 빌드 컨텍스트 "yolov5" 로 받는다(Dockerfile 머리말). 로컬에선 docker-compose 가
 #       ../yolov5 를 넘기고, 여기서는 ultralytics/yolov5 를 로컬과 같은 커밋으로 checkout 해서 넘긴다. api 타깃은 쓰지 않는다.
-# 2단계: 세 이미지가 ECR 에 있으면 config 리포(Parking-guardian-config)의 kustomization.yaml 에서 images: 의 newTag 세 줄을
+# 2단계: 세 이미지가 ECR 에 있으면 config 리포(Parking-guardian-config)의 overlays/dev/env/kustomization.yaml 에서 images: 의 newTag 세 줄을
 #       이 커밋 해시로 바꿔 커밋·푸시한다. 권한은 Fine-grained PAT(Secret CONFIG_REPO_TOKEN, config 리포 Contents 쓰기만).
 #       Argo CD 가 이 커밋을 보고 자동 적용한다.
 name: Build and push images
@@ -43,6 +43,9 @@ concurrency:
 
 env:
   AWS_REGION: ap-northeast-2
+  # config 리포에서 dev 이미지 태그(images: newTag)가 있는 폴더. overlay 구조: apps/parking-guardian/overlays/<환경>/env/
+  # (prod 승격 워크플로는 Stage 6 에서 별도로 만든다. 이 워크플로는 develop 이므로 dev 만 갱신한다.)
+  CONFIG_PATH: apps/parking-guardian/overlays/dev/env
   # 로컬 capston/yolov5 폴더와 같은 커밋 (ultralytics/yolov5, 2026-10-01). 바꾸면 Backend 이미지가 바뀐다.
   YOLOV5_COMMIT: 4add2aff6e3d926586a3eab4659f3b498dd444a1
 
@@ -179,7 +182,7 @@ jobs:
       # 패턴이 없으면(파일 구조가 바뀌었으면) 실패시켜서 조용히 넘어가지 않게 한다.
       - name: Set image tags in kustomization.yaml
         id: set
-        working-directory: config/apps/parking-guardian
+        working-directory: config/${{ env.CONFIG_PATH }}
         run: |
           TAG="${GITHUB_SHA::7}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -212,7 +215,7 @@ jobs:
           fi
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add apps/parking-guardian/kustomization.yaml
+          git add "$CONFIG_PATH/kustomization.yaml"
           git commit -m "deploy: backend·frontend·worker 이미지 태그 $TAG" -m "앱 커밋: $APP_COMMIT_URL" -m "by ${{ github.workflow }} run ${{ github.run_id }}"
           # 다른 커밋이 먼저 들어갔으면 한 번 rebase 하고 다시 push 한다.
           git push || (git pull --rebase && git push)
