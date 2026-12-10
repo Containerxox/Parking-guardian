@@ -50,6 +50,7 @@ from ..adapters.inference import InvalidImageError
 from ..adapters.queue import QueueError, QueueMessage
 from ..adapters.storage import build_image_key, sniff_image_type
 from ..extensions import db
+from ..health_files import HealthFiles
 from ..models import (CommandStatus, CommandType, DetectionJob, DetectionResult, DeviceCommand, DeviceEvent,
                       DeviceSession, EffectsStatus, HistoryAction, ImageStatus, JobStatus, Machine, SessionStatus,
                       Verdict, Violation, as_utc, utcnow)
@@ -156,12 +157,14 @@ RETURNED = "returned"   # run_once: a message arrived after the stop and was giv
 
 
 class JudgementWorker:
-    def __init__(self, worker_id: str | None = None, clock=utcnow, lease_seconds: int = 55, stop: threading.Event | None = None):
+    def __init__(self, worker_id: str | None = None, clock=utcnow, lease_seconds: int = 55, stop: threading.Event | None = None,
+                 health: HealthFiles | None = None):
         # lease shorter than the 60 s visibility timeout: when the message reappears the lease has expired
         self.worker_id = worker_id or f"{socket.gethostname()}-{uuid.uuid4().hex[:6]}"
         self.clock = clock
         self.lease = timedelta(seconds=lease_seconds)
         self.stop = stop if stop is not None else threading.Event()
+        self.health = health if health is not None else HealthFiles.from_env()   # R1: 프로브용 파일 신호(환경변수 없으면 no-op)
         self._claimed_at = None
         self._committed = None
 
@@ -190,15 +193,20 @@ class JudgementWorker:
         report = self.prepare()
         if report:
             log.info("judge-worker %s ready: %s", self.worker_id, " ".join(f"{k}={v}" for k, v in report.items()))
-        while not self.stopping and (not max_messages or handled < max_messages):
-            outcome = self.run_once()      # long poll (20 s on SQS) when idle
-            if outcome is None:
-                if until_empty:
+        self.health.mark_ready()           # 모델 준비 완료 + 이제부터 소비한다 (K8s Ready의 기준)
+        try:
+            while not self.stopping and (not max_messages or handled < max_messages):
+                outcome = self.run_once()      # long poll (20 s on SQS) when idle
+                self.health.beat()             # 장기 폴링이 돌아올 때마다 / 메시지 하나를 끝낼 때마다 (liveness 기준)
+                if outcome is None:
+                    if until_empty:
+                        break
+                    continue
+                if outcome in (STOPPING, RETURNED):
                     break
-                continue
-            if outcome in (STOPPING, RETURNED):
-                break
-            handled += 1
+                handled += 1
+        finally:
+            self.health.clear()
         return handled
 
     def _give_back(self, message: QueueMessage) -> None:
