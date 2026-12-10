@@ -1,8 +1,12 @@
 # 컨테이너 이미지 빌드 → ECR 푸시.
 #
-# 언제: develop / main 에 push 되고 backend/ 또는 frontend/ 가 바뀌었을 때. 수동 실행(workflow_dispatch)도 가능.
-# 인증: GitHub OIDC → AWS IAM 역할(infra 리포 data 스택 cicd.tf). 장기 Access Key 없음.
-#       역할 ARN 은 Repository variable AWS_ROLE_ARN. 역할의 신뢰 정책이 이 리포의 develop/main 브랜치만 허용한다.
+# 언제: develop 에 push 되고 backend/ 또는 frontend/ 가 바뀌었을 때만. 수동 실행(workflow_dispatch)과 pull_request 는 없다.
+#       main 에 push 되어도 이 워크플로는 실행되지 않는다(트리거에 main 이 없다). main 은 "dev 에서 검증된 같은 이미지를 prod 로 승격"하는
+#       별도 워크플로가 맡고, 그 구현은 Stage 6 에서 한다. 그 전까지 main push 로 이미지가 빌드·푸시되는 일은 없다.
+# 인증: GitHub OIDC → AWS IAM 역할(infra 리포 shared 스택 github_oidc.tf). 장기 Access Key 없음.
+#       역할 ARN 은 GitHub Environment "dev" 의 variable AWS_ROLE_ARN(저장소 변수가 아니다). 이 잡이 environment: dev 를 쓰고,
+#       역할의 신뢰 정책이 "Environment dev 이고(AND) develop 브랜치이고 이 저장소(ID)" 인 작업만 허용한다.
+#       Push 이벤트로만 도는 것은 이 파일의 on: 이 보장한다(IAM 은 이벤트 이름을 검사하지 않는다). 그래서 on: 을 바꾸는 변경은 리뷰 대상이다.
 # 태그: 커밋 짧은 해시(7자). ECR 태그가 불변(IMMUTABLE)이라 같은 태그를 다시 푸시할 수 없으므로,
 #       이미 있는 태그면 빌드를 건너뛴다(같은 커밋을 재실행해도 실패하지 않는다).
 # 이미지 3개: Dockerfile 의 멀티 타깃을 컴포넌트마다 고른다.
@@ -21,12 +25,11 @@ name: Build and push images
 
 on:
   push:
-    branches: [develop, main]
+    branches: [develop]
     paths:
       - "backend/**"
       - "frontend/**"
       - ".github/workflows/build-push.yml"
-  workflow_dispatch:
 
 # OIDC 토큰 발급(id-token)과 소스 checkout(contents)만. 기본 권한은 모두 끈다.
 permissions:
@@ -46,6 +49,11 @@ env:
 jobs:
   build:
     name: ${{ matrix.component }}
+    # 트리거(on:)가 이미 develop 만 받지만, 나중에 on: 이 바뀌어도 다른 브랜치에서 ECR 푸시가 돌지 않게 한 번 더 막는다.
+    if: github.ref == 'refs/heads/develop'
+    # GitHub Environment dev: OIDC 토큰의 sub 가 environment:dev 가 되고, 변수 AWS_ROLE_ARN 이 이 Environment 에서 읽힌다.
+    # Environment 의 "Deployment branches" 를 develop 만으로 제한해 두면 다른 브랜치는 이 잡이 시작되지도 못한다.
+    environment: dev
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false # 하나가 실패해도 다른 쪽은 끝까지 간다
@@ -154,6 +162,7 @@ jobs:
   update-config:
     name: update config repo image tags
     needs: build
+    if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
 
     steps:
