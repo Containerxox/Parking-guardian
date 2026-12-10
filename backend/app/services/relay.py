@@ -38,6 +38,7 @@ from sqlalchemy import and_, delete, exists, func, or_, select, update
 from .. import adapters, metrics
 from ..adapters.queue import QueueError, QueueMessage
 from ..extensions import db
+from ..health_files import HealthFiles
 from ..models import (DetectionJob, DetectionResult, DeviceCommand, DeviceSession, EffectsStatus, JobStatus, Machine,
                       as_utc, utcnow)
 from .worker import JudgementWorker
@@ -87,8 +88,9 @@ def _record_send_failure(job: DetectionJob, error: QueueError, now: datetime) ->
 
 class OutboxRelay:
     def __init__(self, clock=utcnow, batch_size: int = 50, stalled_after: timedelta | None = None,
-                 stop: threading.Event | None = None):
+                 stop: threading.Event | None = None, health: HealthFiles | None = None):
         self.clock = clock
+        self.health = health if health is not None else HealthFiles.from_env()   # R1: 프로브용 파일 신호(환경변수 없으면 no-op)
         self.batch_size = batch_size
         self._stop = stop      # set by SIGTERM/SIGINT (cli.install_stop_handlers); checked between steps, never in the middle of one
         if stalled_after is None:
@@ -111,10 +113,14 @@ class OutboxRelay:
         while not self._stopping():
             self.run_once(clean=bool(clean_every) and passes % clean_every == 0)
             passes += 1
+            if passes == 1:
+                self.health.mark_ready()   # 첫 패스(DB·큐 접근 포함)가 끝났다 = 준비 완료
+            self.health.beat()
             if self._stop is not None:
                 self._stop.wait(interval)
             else:
                 time.sleep(interval)
+        self.health.clear()
         return passes
 
     def run_once(self, clean: bool = False) -> dict:
