@@ -1,6 +1,6 @@
-"""Worker lifecycle for the worker-onnx image (the other scripts address the `worker` service by name).
+"""Worker lifecycle for the inference-worker-onnx image (the other scripts address the `inference-worker` service by name).
 
-    docker compose stop worker; docker compose --profile onnx up -d worker-onnx; python lifecycle_onnx_image.py
+    docker compose stop inference-worker; docker compose --profile onnx up -d inference-worker-onnx; python lifecycle_onnx_image.py
 
 1. idle `docker stop`: exit code 0.   2. SIGKILL while a photo is processed: after restart another claim finishes it, one result.
 Correctness of the lifecycle only; no time is judged.
@@ -11,16 +11,16 @@ import time
 from harness import *  # noqa: F401,F403
 
 guard()
-NAME = "pg-phase2-worker-onnx-1"
+NAME = "pg-phase2-inference-worker-onnx-1"
 
 
 def docker(*args):
     return subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
-assert docker("inspect", "-f", "{{.State.Running}}", NAME).stdout.strip() == "true", "start worker-onnx first"
-assert docker("inspect", "-f", "{{.State.Running}}", "pg-phase2-worker-1").stdout.strip() != "true", "stop the `worker` service first"
-wait(lambda: "ready" in docker("logs", NAME).stdout + docker("logs", NAME).stderr, 60, what="worker-onnx ready")
+assert docker("inspect", "-f", "{{.State.Running}}", NAME).stdout.strip() == "true", "start inference-worker-onnx first"
+assert docker("inspect", "-f", "{{.State.Running}}", "pg-phase2-inference-worker-1").stdout.strip() != "true", "stop the `inference-worker` service first"
+wait(lambda: "ready" in docker("logs", NAME).stdout + docker("logs", NAME).stderr, 60, what="inference-worker-onnx ready")
 
 # 1. idle stop
 docker("stop", "-t", "60", NAME)

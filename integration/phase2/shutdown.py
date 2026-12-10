@@ -22,7 +22,7 @@ import psycopg
 from harness import *  # noqa: F401,F403
 
 guard()
-WORKER = "pg-phase2-worker-1"
+WORKER = "pg-phase2-inference-worker-1"
 RELAY = "pg-phase2-relay-1"
 results = {}
 
@@ -191,7 +191,7 @@ if "W6" in WANT:
     print("== W6 models cannot load: error exit, queue untouched")
     done = subprocess.run(["docker", "compose", "-f", COMPOSE[3], "run", "--rm", "--no-deps", "-e", "WINDOW_MODEL_PATH=/models/does-not-exist.pt",
                            "-e", "WINDOW_ONNX_PATH=/models/onnx/does-not-exist.onnx",   # the backend in use is the one that must fail
-                           "-e", "MODEL_LOAD_RETRY_SECONDS=0", "worker"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+                           "-e", "MODEL_LOAD_RETRY_SECONDS=0", "inference-worker"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     out = (done.stdout + done.stderr).strip().splitlines()
     print(f"   exit code {done.returncode} | last line: {out[-1][:140] if out else ''}")
     assert done.returncode == 1 and state(s5) == ("queued", 0)

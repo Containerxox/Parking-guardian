@@ -39,12 +39,12 @@ print("F3 queue down: ingest", r.kind, r.status, "| status while down:", st_duri
 
 # F4 worker stopped: jobs wait in queue, worker returns, all processed once
 s = new_session()
-dc("stop", "worker")
+dc("stop", "inference-worker")
 its = [item(s, 1, "arrived"), item(s, 2, "refresh")]
 for i in its: send(i)
 time.sleep(5)
 st_stopped = [r[2] for r in job_rows(s)]
-dc("start", "worker")
+dc("start", "inference-worker")
 wait(lambda: all(r[2] == "done" for r in job_rows(s)) and len(job_rows(s)) == 2, 180, what="F4 done")
 print("F4 worker stop: while stopped", st_stopped, "| after", job_rows(s))
 print("queue", qcount(), "dlq", qcount("pg-judgement-dlq.fifo"))

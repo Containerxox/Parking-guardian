@@ -11,12 +11,12 @@
 #       이미 있는 태그면 빌드를 건너뛴다(같은 커밋을 재실행해도 실패하지 않는다).
 # 이미지 3개: Dockerfile 의 멀티 타깃을 컴포넌트마다 고른다.
 #       backend   --target api     API 만. torch / YOLOv5 / OpenCV 없음 (약 84 MB 압축). Relay(flask outbox-relay)도 이 이미지다
-#       worker    --target worker  API 의존성 + torch + YOLOv5 (압축 약 660 MB). Phase 2 판별 Worker(flask judge-worker)가 모델을 프로세스 안에서 돌리면서
+#       inference-worker    --target inference-worker  API 의존성 + torch + YOLOv5 (압축 약 660 MB). Phase 2 판별 Worker(flask judge-worker)가 모델을 프로세스 안에서 돌리면서
 #                                  DB·S3·SQS 에 직접 접속한다. api 에는 torch 가 없어서 Worker 가 될 수 없다
 #       frontend  (타깃 없음)
-#       ECR 리포지토리 parking-guardian/worker 가 먼저 있어야 한다(infra data 스택 apply). 없으면 그 잡이 실패하고,
+#       ECR 리포지토리 parking-guardian/inference-worker 가 먼저 있어야 한다(infra data 스택 apply). 없으면 그 잡이 실패하고,
 #       update-config 가 모든 빌드를 기다리므로 **세 이미지 모두의 태그 갱신이 멈춘다**.
-# worker 빌드는 YOLOv5 소스를 두 번째 빌드 컨텍스트 "yolov5" 로 받는다(Dockerfile 머리말). 로컬에선 docker-compose 가
+# inference-worker 빌드는 YOLOv5 소스를 두 번째 빌드 컨텍스트 "yolov5" 로 받는다(Dockerfile 머리말). 로컬에선 docker-compose 가
 #       ../yolov5 를 넘기고, 여기서는 ultralytics/yolov5 를 로컬과 같은 커밋으로 checkout 해서 넘긴다. api 타깃은 쓰지 않는다.
 # 2단계: 세 이미지가 ECR 에 있으면 config 리포(Parking-guardian-config)의 overlays/dev/env/kustomization.yaml 에서 images: 의 newTag 세 줄을
 #       이 커밋 해시로 바꿔 커밋·푸시한다. 권한은 Fine-grained PAT(Secret CONFIG_REPO_TOKEN, config 리포 Contents 쓰기만).
@@ -62,7 +62,7 @@ jobs:
       fail-fast: false # 하나가 실패해도 다른 쪽은 끝까지 간다
       matrix:
         include:
-          # context: 빌드 컨텍스트 폴더. worker 의 소스와 Dockerfile 은 backend/ 에 있다(폴더 이름이 컴포넌트 이름과 같지 않다).
+          # context: 빌드 컨텍스트 폴더. inference-worker 의 소스와 Dockerfile 은 backend/ 에 있다(폴더 이름이 컴포넌트 이름과 같지 않다).
           - component: backend
             context: ./backend
             target: api
@@ -71,24 +71,24 @@ jobs:
             context: ./frontend
             target: ""
             yolov5: false
-          # Phase 2 Worker. 같은 backend/ 컨텍스트의 worker 스테이지(API 의존성 + torch + YOLOv5)를 ECR parking-guardian/worker 로 올린다.
-          - component: worker
+          # Phase 2 Worker. 같은 backend/ 컨텍스트의 inference-worker 스테이지(API 의존성 + torch + YOLOv5)를 ECR parking-guardian/inference-worker 로 올린다.
+          - component: inference-worker
             context: ./backend
-            target: worker
+            target: inference-worker
             yolov5: true
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # worker 이미지는 2.7~2.9 GB(압축 전). 러너의 기본 디스크(약 14 GB 여유)가 빌드 캐시까지 감당하도록 안 쓰는 SDK 를 지운다.
-      - name: Free disk space (worker)
+      # inference-worker 이미지는 2.7~2.9 GB(압축 전). 러너의 기본 디스크(약 14 GB 여유)가 빌드 캐시까지 감당하도록 안 쓰는 SDK 를 지운다.
+      - name: Free disk space (inference-worker)
         if: matrix.yolov5
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - name: Checkout YOLOv5 (worker)
+      - name: Checkout YOLOv5 (inference-worker)
         if: matrix.yolov5
         uses: actions/checkout@v4
         with:
@@ -137,9 +137,9 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
-          # Dockerfile 의 멀티 타깃(api / worker). frontend 는 Dockerfile 이 하나라 빈 문자열(= 무시).
+          # Dockerfile 의 멀티 타깃(api / inference-worker). frontend 는 Dockerfile 이 하나라 빈 문자열(= 무시).
           target: ${{ matrix.target }}
-          # worker 만 두 번째 컨텍스트. 나머지는 빈 문자열이라 무시된다.
+          # inference-worker 만 두 번째 컨텍스트. 나머지는 빈 문자열이라 무시된다.
           build-contexts: ${{ matrix.yolov5 && 'yolov5=./yolov5' || '' }}
           platforms: linux/amd64
           push: true
@@ -159,7 +159,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------------------------
-  # 2단계: config 리포의 이미지 태그 갱신. build 매트릭스(backend, frontend, worker) 셋 다 성공해야 실행된다.
+  # 2단계: config 리포의 이미지 태그 갱신. build 매트릭스(backend, frontend, inference-worker) 셋 다 성공해야 실행된다.
   # 빌드가 "이미 있는 태그" 로 건너뛴 경우에도 실행된다(태그가 ECR 에 있는 것은 같으므로).
   # ---------------------------------------------------------------------------------------------
   update-config:
@@ -191,7 +191,7 @@ jobs:
           tag = sys.argv[1]
           path = pathlib.Path("kustomization.yaml")
           text = path.read_text(encoding="utf-8")
-          for image in ("parking-guardian/backend", "parking-guardian/frontend", "parking-guardian/worker"):
+          for image in ("parking-guardian/backend", "parking-guardian/frontend", "parking-guardian/inference-worker"):
               # newTag 는 반드시 따옴표로 쓴다. 숫자만으로 된 해시(예: 3993669)를 그대로 두면 YAML 이 정수로 읽어
               # kustomize build 가 "cannot unmarshal number into ... newTag of type string" 으로 실패한다(2026-10-28 실제 발생).
               pattern = re.compile(r"(- name: " + re.escape(image) + r"\n\s+newTag: )\S+")
@@ -216,7 +216,7 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "$CONFIG_PATH/kustomization.yaml"
-          git commit -m "deploy: backend·frontend·worker 이미지 태그 $TAG" -m "앱 커밋: $APP_COMMIT_URL" -m "by ${{ github.workflow }} run ${{ github.run_id }}"
+          git commit -m "deploy: backend·frontend·inference-worker 이미지 태그 $TAG" -m "앱 커밋: $APP_COMMIT_URL" -m "by ${{ github.workflow }} run ${{ github.run_id }}"
           # 다른 커밋이 먼저 들어갔으면 한 번 rebase 하고 다시 push 한다.
           git push || (git pull --rebase && git push)
           echo "### config repo" >> "$GITHUB_STEP_SUMMARY"

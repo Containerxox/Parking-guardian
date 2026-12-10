@@ -88,7 +88,7 @@ Prototype과 Phase 1 코드는 이 브랜치에서 제거했습니다. 필요하
 | 장비 | Raspberry Pi, picamera2, 차량 점유 판정용 YOLO26s(NCNN) |
 | 관측 | prometheus-client |
 | 테스트 | pytest(`backend/tests`, `device/`) |
-| CI | GitHub Actions: 이미지 3개(backend, worker, frontend) 빌드 후 ECR 푸시, Config 레포의 이미지 태그 갱신. 인증은 GitHub OIDC |
+| CI | GitHub Actions: 이미지 3개(backend, inference-worker, frontend) 빌드 후 ECR 푸시, Config 레포의 이미지 태그 갱신. 인증은 GitHub OIDC |
 
 ## 시스템 아키텍처
 
@@ -136,7 +136,7 @@ SQS --> Judge Worker: 작업 선점 -> YOLO 판정 -> 사건 묶기 -> 위반 �
 │  │  └─ adapters/          AI 추론, 이미지 저장(local, S3), 큐(SQS), 알림 발송
 │  ├─ migrations/           Alembic 마이그레이션
 │  ├─ tests/                pytest
-│  └─ Dockerfile            멀티 타깃: api(API, Relay) / worker(Judge Worker)
+│  └─ Dockerfile            멀티 타깃: api(API, Relay) / inference-worker(Judge Worker)
 ├─ frontend/                React 화면 (운영자용, 회사 관리자용)
 ├─ device/                  Raspberry Pi 클라이언트와 PC 시뮬레이터
 ├─ docker/                  PostgreSQL 초기화, ElasticMQ 설정

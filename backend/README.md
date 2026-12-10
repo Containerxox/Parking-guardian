@@ -70,7 +70,7 @@ Worker 가 두 YOLOv5 모델을 어떻게 돌릴지 환경변수로 고른다. �
 
 - 위 네 값이 아니면(오타, 빈 문자열, 예전 `http` 포함) **시작할 때 오류**로 멈춘다. 다른 방식으로 조용히 돌지 않는다. 앞뒤 공백과 대소문자는 무시한다.
 - ONNX 전용 변수: `WINDOW_ONNX_PATH`, `STICKER_ONNX_PATH`(기본 `models/onnx/default.onnx`, `last.onnx`), `ONNX_NUM_THREADS`(ONNX Runtime 스레드 수, 0 = ORT 기본값). 신뢰도 기준 `WINDOW_CONF`·`STICKER_CONF`, `WINDOW_CLASS_NAME`, `INFERENCE_IMAGE_SIZE`는 두 방식이 같은 값을 쓴다.
-- Docker Compose: `WORKER_INFERENCE_BACKEND=onnx docker compose up -d worker` 는 같은 Worker 이미지를 ONNX 로 돌린다(기본은 yolo). torch 없는 이미지는 `docker compose --profile onnx up -d --build worker-onnx`(먼저 `docker compose stop worker`).
+- Docker Compose: `WORKER_INFERENCE_BACKEND=onnx docker compose up -d inference-worker` 는 같은 Worker 이미지를 ONNX 로 돌린다(기본은 yolo). torch 없는 이미지는 `docker compose --profile onnx up -d --build inference-worker-onnx`(먼저 `docker compose stop inference-worker`).
 - 이 선택은 **구현 준비 단계**다. PyTorch 와 ONNX 의 속도·정확도·자원 사용량 비교와 어느 쪽을 쓸지의 결정은 AWS 에 배포한 뒤(REDESIGN_PLAN Stage 3c)에 한다. 두 방식의 수치가 같다는 보장도 없다(런타임 간 부동소수점 차이로 임계값 근처 판정이 달라질 수 있음).
 - 같은 입력에서 두 방식의 결과가 같은지는 `tests/test_onnx_equivalence.py`(yolov5 원본과 비교), `integration/phase2/judgement.py yolo|onnx`(Compose 판정)로 확인한다.
 

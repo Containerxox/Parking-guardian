@@ -1,7 +1,7 @@
 """Does the Worker judge photos the same way with each inference backend? (Stage 3b)
 
     python judgement.py yolo      # PyTorch Worker
-    python judgement.py onnx      # ONNX Runtime Worker (same image with WORKER_INFERENCE_BACKEND=onnx, or the worker-onnx image)
+    python judgement.py onnx      # ONNX Runtime Worker (same image with WORKER_INFERENCE_BACKEND=onnx, or the inference-worker-onnx image)
 
 Run it against the pg-phase2 stack with the matching Worker running. It sends the four sample photos through the real path
 (API -> S3 -> SQS -> Worker -> PostgreSQL) and checks, per photo, the verdict the Worker stored, and which backend stored it

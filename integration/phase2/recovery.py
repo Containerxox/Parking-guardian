@@ -45,13 +45,13 @@ def results(session):
 def quiet():
     """Stop worker and relay, then let a killed worker's 20 s SQS long poll run out: ElasticMQ keeps serving that
     orphaned poll, which would swallow the next message and hide it for the visibility timeout."""
-    dc("stop", "worker", "relay")
+    dc("stop", "inference-worker", "relay")
     time.sleep(22)
 
 
 def start_all():
     dc("start", "relay")
-    dc("start", "worker")
+    dc("start", "inference-worker")
 
 
 def fresh(session, seq=1, event="arrived", photo=IMG_EMPTY):
@@ -70,7 +70,7 @@ wait(lambda: db("select status,claim_attempt from detection_jobs where session_i
      what="requeued by the relay")
 wait(lambda: qcount()["Messages"] == 1, 30, 0.5, what="republished")
 print(f"   requeued + republished after {time.time()-t0:.1f}s:", db("select status,claim_attempt,left(last_error,40),publish_attempts from detection_jobs where session_id=%s", s))
-dc("start", "worker")
+dc("start", "inference-worker")
 wait(lambda: status(s) == [(1, "done")], 240, 2, what="RA done")
 assert results(s) == 1
 print(f"   RA done after {time.time()-t0:.0f}s:", status(s), "results", results(s), "queue", qcount())
@@ -138,7 +138,7 @@ rows = db("select seq,status,claim_attempt from detection_jobs where session_id=
 print("   after 3 relays:", rows)
 assert all(r[2] == 1 for r in rows), rows              # each job recovered exactly once
 wait(lambda: qcount()["Messages"] == 6, 30, 1, what="six messages")
-dc("start", "worker")
+dc("start", "inference-worker")
 wait(lambda: all(r[1] in ("done", "stale") for r in status(s)), 480, 3, what="RE finished")
 print("   RE:", status(s), "results", results(s), "queue", qcount())
 assert results(s) == 6 and qcount()["Messages"] == 0

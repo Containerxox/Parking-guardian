@@ -1,16 +1,16 @@
 # Parking Guardian local stack (Phase 2): the asynchronous path as separate containers, all local.
 #
-#   docker compose up -d --build        start (first build of `worker` is large: torch + YOLOv5)
+#   docker compose up -d --build        start (first build of `inference-worker` is large: torch + YOLOv5)
 #   docker compose ps
 #   docker compose up -d db             PostgreSQL only (for `pytest`, or `flask run` on the host)
 #   docker compose down -v              stop AND delete this stack's data (only this stack's)
 #
 # The compose project is named pg-phase2 on purpose: integration/phase2/*.py address its containers, network and
-# volume by that name (pg-phase2-worker-1, pg-phase2_default ...).
+# volume by that name (pg-phase2-inference-worker-1, pg-phase2_default ...).
 #
 #   database       postgres container + volume `pgdata_phase2`, database pg_phase2, host port 15432. The init script
 #                  also creates the empty databases parking_guardian_test and parking_guardian_migtest for pytest.
-#   images         pg-phase2-api, pg-phase2-worker
+#   images         pg-phase2-api, pg-phase2-inference-worker
 #   storage        Moto (S3-compatible, in memory)         http://127.0.0.1:19500
 #   queue          ElasticMQ (SQS-compatible, in memory)   http://127.0.0.1:19324   (docker/elasticmq/elasticmq.conf)
 #   api            http://127.0.0.1:15000        frontend   http://127.0.0.1:8080
@@ -21,7 +21,7 @@
 # Emulator state is in memory: to simulate an outage use `docker network disconnect/connect`, not stop/start.
 #
 # Services: db, s3, sqs, init (creates the bucket), api (gunicorn, `api` image target), relay (flask outbox-relay),
-# worker (flask judge-worker, `worker` target: real YOLO models mounted from ./backend/models), frontend (nginx).
+# inference-worker (flask judge-worker, `inference-worker` target: real YOLO models mounted from ./backend/models), frontend (nginx).
 name: pg-phase2
 
 x-app-env: &app-env
@@ -39,7 +39,7 @@ x-app-env: &app-env
   AWS_SECRET_ACCESS_KEY: local-test
   AWS_ENDPOINT_URL_S3: http://s3:5000
   AWS_ENDPOINT_URL_SQS: http://sqs:9324
-  # api and relay never run inference; worker overrides.
+  # api and relay never run inference; inference-worker overrides.
   INFERENCE_BACKEND: none
 
 services:
@@ -131,25 +131,25 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  worker:
-    image: pg-phase2-worker
+  inference-worker:
+    image: pg-phase2-inference-worker
     build:
       context: ./backend
-      target: worker
+      target: inference-worker
       # The YOLOv5 source lives outside backend/ and is not in Git, so it is passed separately.
       additional_contexts:
         yolov5: ./yolov5
     command: ["flask", "judge-worker"]
     environment:
       <<: *app-env
-      # yolo = PyTorch (default). WORKER_INFERENCE_BACKEND=onnx docker compose up -d worker runs the same image with ONNX Runtime
+      # yolo = PyTorch (default). WORKER_INFERENCE_BACKEND=onnx docker compose up -d inference-worker runs the same image with ONNX Runtime
       # (models in ./backend/models/onnx, made by benchmarks/onnx). Anything else is an error at start-up.
       INFERENCE_BACKEND: ${WORKER_INFERENCE_BACKEND:-yolo}
     volumes:
       # Model weights are not in the image (412 MB, not in Git).
       - ./backend/models:/models:ro
-    # Same value as terminationGracePeriodSeconds in the Kubernetes manifest (= SQS visibility timeout 60 s >= lease 55 s). On SIGTERM the worker
-    # finishes the message in hand, takes no new one and exits 0; an idle worker leaves after its 20-second long poll at the latest.
+    # Same value as terminationGracePeriodSeconds in the Kubernetes manifest (= SQS visibility timeout 60 s >= lease 55 s). On SIGTERM the inference-worker
+    # finishes the message in hand, takes no new one and exits 0; an idle inference-worker leaves after its 20-second long poll at the latest.
     stop_grace_period: 60s
     depends_on:
       api:
@@ -157,13 +157,13 @@ services:
     restart: unless-stopped
 
   # The Worker without torch and YOLOv5, ONNX Runtime only. Not started by a plain `docker compose up`:
-  #   docker compose --profile onnx up -d --build worker-onnx      (stop `worker` first so two Workers do not share the queue)
-  worker-onnx:
+  #   docker compose --profile onnx up -d --build inference-worker-onnx      (stop `inference-worker` first so two Workers do not share the queue)
+  inference-worker-onnx:
     profiles: ["onnx"]
-    image: pg-phase2-worker-onnx
+    image: pg-phase2-inference-inference-worker-onnx
     build:
       context: ./backend
-      target: worker-onnx
+      target: inference-worker-onnx
     command: ["flask", "judge-worker"]
     environment:
       <<: *app-env

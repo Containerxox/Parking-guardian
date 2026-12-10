@@ -1,7 +1,7 @@
 import subprocess
 from harness import *
 guard()
-dc("up", "-d", "--no-recreate", "--scale", "relay=2", "--scale", "worker=2", "relay", "worker")
+dc("up", "-d", "--no-recreate", "--scale", "relay=2", "--scale", "inference-worker=2", "relay", "inference-worker")
 time.sleep(40)
 print(dc("ps", "--format", "{{.Service}} {{.Status}}").replace("\n", "; "))
 n0 = {t: db(f"select count(*) from {t}")[0][0] for t in ("detection_jobs", "detection_results", "violations", "notifications")}
@@ -17,4 +17,4 @@ print("claim_attempt >1:", db("select count(*) from detection_jobs where claim_a
 print("dup notifications:", db("select count(*) from (select violation_id,admin_id,channel from notifications group by 1,2,3 having count(*)>1) x")[0][0])
 print("open violations per machine:", db("select count(*) from violations where end_reason is null"))
 print("queue", qcount(), "dlq", qcount("pg-judgement-dlq.fifo"))
-dc("up", "-d", "--no-recreate", "--scale", "relay=1", "--scale", "worker=1", "relay", "worker")
+dc("up", "-d", "--no-recreate", "--scale", "relay=1", "--scale", "inference-worker=1", "relay", "inference-worker")

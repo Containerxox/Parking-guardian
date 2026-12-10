@@ -6,11 +6,11 @@ H = lambda: db("select count(*) from violation_history")[0][0]
 
 # F5 reverse order + session change, worker stopped so everything is queued before any processing
 v0 = len(V())
-dc("stop", "worker")
+dc("stop", "inference-worker")
 sa = new_session()
 for it in (item(sa, 1, "arrived", IMG_CAR), item(sa, 3, "refresh", IMG_CAR), item(sa, 2, "refresh", IMG_CAR)):
     assert send(it).kind == "accepted"
-dc("start", "worker")
+dc("start", "inference-worker")
 wait(lambda: all(r[2] in ("done", "stale", "dead_lettered") for r in job_rows(sa)) and len(job_rows(sa)) == 3, 150, what="A done")
 print("F5a reverse order (send order seq1,3,2):", job_rows(sa))
 print("   violations", V()[v0:])

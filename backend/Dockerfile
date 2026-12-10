@@ -1,16 +1,16 @@
-# Parking Guardian backend images (multi-target). docker-compose.yml builds the worker with the YOLOv5 source
+# Parking Guardian backend images (multi-target). docker-compose.yml builds the inference-worker with the YOLOv5 source
 # (../yolov5) passed as a second build context named "yolov5":
 #
 #   docker build --target api    -t pg-api ...     -> Flask API and Outbox Relay image, NO torch / YOLOv5 / OpenCV
-#   docker build --target worker -t pg-worker ...  -> judgement Worker: API dependencies + torch + YOLOv5 (+ onnxruntime)
-#   docker build --target worker-onnx -t pg-worker-onnx ...  -> judgement Worker for INFERENCE_BACKEND=onnx only:
+#   docker build --target inference-worker -t pg-inference-worker ...  -> judgement Worker: API dependencies + torch + YOLOv5 (+ onnxruntime)
+#   docker build --target inference-worker-onnx -t pg-inference-inference-worker-onnx ...  -> judgement Worker for INFERENCE_BACKEND=onnx only:
 #                                                    API dependencies + onnxruntime + OpenCV, NO torch / YOLOv5
 #
 # api     INFERENCE_BACKEND=none. Runs `gunicorn` (the API) or `flask outbox-relay` (the Relay): same image, other command.
 #         It is the LAST stage, so a plain `docker build` produces it.
-# worker  `flask judge-worker`: loads the two models in-process and talks to PostgreSQL, S3 and SQS directly.
+# inference-worker  `flask judge-worker`: loads the two models in-process and talks to PostgreSQL, S3 and SQS directly.
 #         INFERENCE_BACKEND=yolo (default) runs them with PyTorch, =onnx with ONNX Runtime (same image, other variable).
-# worker-onnx  the same Worker without torch and YOLOv5: only INFERENCE_BACKEND=onnx works there. Not built by CI yet.
+# inference-worker-onnx  the same Worker without torch and YOLOv5: only INFERENCE_BACKEND=onnx works there. Not built by CI yet.
 #
 # The model weights (default.pt, last.pt, onnx/default.onnx, onnx/last.onnx) are never in an image. They are mounted at /models.
 
@@ -22,7 +22,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 
 # ---------------------------------------------------------------------------------------------------------
-# AI dependencies (large and rarely changed, so they come first for layer caching). Used by the worker
+# AI dependencies (large and rarely changed, so they come first for layer caching). Used by the inference-worker
 # stage only: the API image has none of it.
 # ---------------------------------------------------------------------------------------------------------
 FROM base AS ai-deps
@@ -46,10 +46,10 @@ COPY --from=yolov5 . /opt/yolov5
 
 
 # ---------------------------------------------------------------------------------------------------------
-# worker: the judgement Worker. API dependencies (it uses the same models, services and database) plus torch and
+# inference-worker: the judgement Worker. API dependencies (it uses the same models, services and database) plus torch and
 # YOLOv5, so the image is large (about 660 MB compressed). It serves no HTTP.
 # ---------------------------------------------------------------------------------------------------------
-FROM ai-deps AS worker
+FROM ai-deps AS inference-worker
 
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip \
@@ -77,11 +77,11 @@ CMD ["flask", "judge-worker"]
 
 
 # ---------------------------------------------------------------------------------------------------------
-# worker-onnx: the judgement Worker that runs the models with ONNX Runtime only. No torch, no torchvision, no YOLOv5 source:
+# inference-worker-onnx: the judgement Worker that runs the models with ONNX Runtime only. No torch, no torchvision, no YOLOv5 source:
 # onnx_yolo.py re-implements yolov5's pre/post-processing with numpy. OpenCV (headless, no GUI libraries) is for the resize and the
 # padding. Versions are the ones benchmarks/onnx used to export and check the models.
 # ---------------------------------------------------------------------------------------------------------
-FROM base AS worker-onnx
+FROM base AS inference-worker-onnx
 
 WORKDIR /app
 

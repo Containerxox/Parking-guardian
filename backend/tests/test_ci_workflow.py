@@ -1,8 +1,8 @@
 """The image build workflow (.github/workflows/build-push.yml): three images, backend (the `api` target, also used by the
-Relay), frontend and the Phase 2 Worker (the `worker` target, repository parking-guardian/worker).
+Relay), frontend and the Phase 2 Worker (the `worker` target, repository parking-guardian/inference-worker).
 
 Static checks on the file only (no YAML package needed). The workflow itself runs on GitHub, and it must not be pushed
-before the ECR repository `parking-guardian/worker` exists (infra data stack applied), otherwise the worker job
+before the ECR repository `parking-guardian/inference-worker` exists (infra data stack applied), otherwise the worker job
 fails and `update-config`, which needs every build job, never runs.
 """
 import re
@@ -22,7 +22,7 @@ def matrix_entries():
 
 
 def test_three_images_are_built():
-    assert set(matrix_entries()) == {"backend", "frontend", "worker"}
+    assert set(matrix_entries()) == {"backend", "frontend", "inference-worker"}
 
 
 def test_backend_is_built_from_the_api_target():
@@ -34,15 +34,15 @@ def test_backend_is_built_from_the_api_target():
 def test_the_worker_is_built_from_the_worker_target():
     """The Phase 2 worker runs the models in-process AND talks to the database, S3 and SQS: that is the `worker` stage
     (API dependencies + torch + YOLOv5). `api` has no torch."""
-    assert re.search(r"target:\s*worker\b", matrix_entries()["worker"])
+    assert re.search(r"target:\s*inference-worker\b", matrix_entries()["inference-worker"])
     dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text(encoding="utf-8")
-    assert re.search(r"^FROM ai-deps AS worker\s*$", dockerfile, flags=re.MULTILINE)
-    assert "requirements.txt" in dockerfile.split("AS worker", 1)[1].split("AS api", 1)[0]   # sqlalchemy, boto3 ...
+    assert re.search(r"^FROM ai-deps AS inference-worker\s*$", dockerfile, flags=re.MULTILINE)
+    assert "requirements.txt" in dockerfile.split("AS inference-worker", 1)[1].split("AS api", 1)[0]   # sqlalchemy, boto3 ...
 
 
 def test_only_the_worker_needs_the_yolov5_source_and_the_big_disk():
     entries = matrix_entries()
-    assert re.search(r"yolov5:\s*true", entries["worker"])     # the worker stage copies yolov5 into /opt/yolov5 (build context "yolov5")
+    assert re.search(r"yolov5:\s*true", entries["inference-worker"])     # the worker stage copies yolov5 into /opt/yolov5 (build context "yolov5")
     assert not re.search(r"yolov5:\s*true", entries["backend"])  # the api target never touches it
     assert not re.search(r"yolov5:\s*true", entries["frontend"])
     assert "build-contexts: ${{ matrix.yolov5 && 'yolov5=./yolov5' || '' }}" in WORKFLOW
@@ -56,7 +56,7 @@ def test_images_go_to_the_repository_named_after_the_component():
 
 def test_the_config_repo_tags_are_updated_for_all_three_images():
     loop = re.search(r"for image in \(([^)]*)\)", WORKFLOW).group(1)
-    assert set(re.findall(r'"parking-guardian/(\w+)"', loop)) == {"backend", "frontend", "worker"}
+    assert set(re.findall(r'"parking-guardian/([\w-]+)"', loop)) == {"backend", "frontend", "inference-worker"}
     assert "needs: build" in WORKFLOW  # one tag commit only when every image is in ECR
 
 
@@ -73,7 +73,7 @@ def test_paths_that_trigger_a_build_cover_the_backend_and_the_frontend():
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 EXPECTED_CONTEXT = {"backend": "./backend", "frontend": "./frontend",
-                    "worker": "./backend"}  # backend and worker are built from backend/ (two targets of one Dockerfile)
+                    "inference-worker": "./backend"}  # backend and worker are built from backend/ (two targets of one Dockerfile)
 
 
 def declared_context(entry_text):
@@ -88,7 +88,7 @@ def test_every_component_declares_its_own_build_context():
 
 def test_the_context_is_declared_per_entry_not_derived_from_the_component_name():
     """The context used to be `./${{ matrix.component }}`, which made a component whose folder has another name (the
-    worker is built from ./backend) look for ./worker."""
+    worker is built from ./backend) look for ./inference-worker."""
     assert "context: ./${{ matrix.component }}" not in WORKFLOW
     assert re.search(r"^\s+context:\s*\$\{\{ matrix\.context \}\}\s*$", WORKFLOW, flags=re.MULTILINE)
 
@@ -109,7 +109,7 @@ INFRA_REPO = REPO_ROOT.parent / "parking-guardian-infra"
 
 
 def test_the_commit_message_names_every_image():
-    assert "backend·frontend·worker" in WORKFLOW
+    assert "backend·frontend·inference-worker" in WORKFLOW
 
 
 def tag_edit_code():
@@ -123,7 +123,7 @@ def test_the_tag_edit_program_rewrites_the_three_images(tmp_path):
     """Run the workflow's own tag-editing code against a copy of the real kustomization.yaml."""
     import subprocess
     import sys
-    source = CONFIG_REPO / "apps" / "parking-guardian" / "kustomization.yaml"
+    source = CONFIG_REPO / "apps" / "parking-guardian" / "overlays" / "dev" / "env" / "kustomization.yaml"
     if not source.exists():
         import pytest
         pytest.skip("config repo not next to this repository")
@@ -131,31 +131,32 @@ def test_the_tag_edit_program_rewrites_the_three_images(tmp_path):
     done = subprocess.run([sys.executable, "-X", "utf8", "-I", "-c", tag_edit_code(), "abc1234"], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace")
     assert done.returncode == 0, done.stderr
     text = (tmp_path / "kustomization.yaml").read_text(encoding="utf-8")
-    pairs = dict(re.findall(r"- name: parking-guardian/(\w+)\n\s+newTag: (\S+)", text))
-    # quoted: numeric hashes break kustomize. (The config repo may still list a stale `inference` entry until Stage 5 removes it.)
-    assert all(pairs[name] == '"abc1234"' for name in ("backend", "frontend", "worker"))
+    pairs = dict(re.findall(r"- name: parking-guardian/([\w-]+)\n\s+newTag: (\S+)", text))
+    # quoted: numeric hashes break kustomize.
+    assert all(pairs[name] == '"abc1234"' for name in ("backend", "frontend", "inference-worker"))
 
 
 def test_the_tag_edit_program_fails_when_the_worker_entry_is_missing(tmp_path):
     """A kustomization.yaml without the worker entry must stop the job instead of silently skipping the worker."""
     import subprocess
     import sys
-    source = CONFIG_REPO / "apps" / "parking-guardian" / "kustomization.yaml"
+    source = CONFIG_REPO / "apps" / "parking-guardian" / "overlays" / "dev" / "env" / "kustomization.yaml"
     if not source.exists():
         import pytest
         pytest.skip("config repo not next to this repository")
-    text = re.sub(r"  - name: parking-guardian/worker\n\s+newTag: \S+\n", "", source.read_text(encoding="utf-8"))
+    text = re.sub(r"  - name: parking-guardian/inference-worker\n\s+newTag: \S+\n", "", source.read_text(encoding="utf-8"))
     (tmp_path / "kustomization.yaml").write_text(text, encoding="utf-8")
     done = subprocess.run([sys.executable, "-X", "utf8", "-I", "-c", tag_edit_code(), "abc1234"], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    assert done.returncode != 0 and "parking-guardian/worker" in done.stderr + done.stdout
+    assert done.returncode != 0 and "parking-guardian/inference-worker" in done.stderr + done.stdout
 
 
 def test_the_worker_repository_exists_in_the_infra_code():
-    ecr = INFRA_REPO / "terraform" / "stacks" / "data" / "storage_ecr.tf"
-    if not ecr.exists():
+    shared = INFRA_REPO / "terraform" / "shared"
+    if not shared.exists():
         import pytest
         pytest.skip("infra repo not next to this repository")
-    text = ecr.read_text(encoding="utf-8")
-    assert re.search(r'ecr_repositories\s*=\s*toset\(\[[^\]]*"worker"', text)
-    cicd = (INFRA_REPO / "terraform" / "stacks" / "data" / "cicd.tf").read_text(encoding="utf-8")
+    # The real list lives in the git-ignored terraform.tfvars; the committed example and the variable description name the three images.
+    example = (shared / "terraform.tfvars.example").read_text(encoding="utf-8")
+    assert "inference-worker" in example
+    cicd = (shared / "github_oidc.tf").read_text(encoding="utf-8")
     assert "resources = [for r in aws_ecr_repository.this : r.arn]" in cicd   # the push permission follows the repository list
