@@ -4,6 +4,9 @@ Bind, workers, threads and timeout stay on the command line / environment so doc
 Kubernetes manifests keep working unchanged. This file only adds the worker hook.
 """
 
+# 접근 로그·오류 로그를 JSON 한 줄로, 정상 프로브 응답은 기록하지 않는다(app/gunicorn_logging.py).
+logger_class = "app.gunicorn_logging.GunicornLogger"
+
 
 def post_worker_init(worker):
     """Runs in each worker right after it imported the app. Starts the Prometheus endpoint on its own port.

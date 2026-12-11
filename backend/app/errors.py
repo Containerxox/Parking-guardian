@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import HTTPException
 
 from .extensions import db
+from .jsonlog import jl
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +52,11 @@ def register_error_handlers(app):
     @app.errorhandler(IntegrityError)
     def handle_integrity_error(err: IntegrityError):
         db.session.rollback()
-        log.warning("integrity error: %s", err.orig)
+        # 원문(err.orig)에는 값이 들어 있을 수 있다: 예외 종류와 제약 이름만 남긴다.
+        diag = getattr(err.orig, "diag", None)
+        constraint = getattr(diag, "constraint_name", None)
+        log.warning("integrity error: %s%s", type(err.orig).__name__, f" ({constraint})" if constraint else "",
+                    extra=jl(event="integrity_error", error_type=type(err.orig).__name__, constraint=constraint))
         return _body("conflict", "이미 존재하거나 제약 조건에 맞지 않는 데이터입니다."), 409
 
     @app.errorhandler(HTTPException)

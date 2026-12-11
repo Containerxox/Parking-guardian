@@ -31,6 +31,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from .. import adapters
 from ..adapters.queue import QueueError
 from ..extensions import db
+from ..jsonlog import jl
 from ..models import (CommandStatus, CommandType, DetectionJob, DeviceCommand, DeviceEvent, DeviceSession, JobStatus,
                       Machine, SessionStatus, as_utc, utcnow)
 
@@ -181,6 +182,8 @@ def _as_duplicate(job: DetectionJob, photo: PhotoEvent, image_bytes: bytes) -> I
         stored = image_bytes
     if stored != image_bytes:
         raise IngestError(409, "event_id_conflict", "같은 event_id 로 다른 사진이 이미 접수되었습니다.")
+    log.info("duplicate event accepted as job %s", job.id, extra=jl(
+        event="duplicate_event", job_id=job.id, event_id=job.event_id, session_id=job.session_id, seq=job.seq, machine_id=job.machine_id))
     return IngestResult(job.id, job.event_id, job.status, created=False)
 
 
@@ -290,12 +293,18 @@ def ingest_photo(photo: PhotoEvent, image_bytes: bytes, received_at: datetime) -
         claim = _classify_command(photo)
         if claim.kind == "valid" and claim.owner is not None:
             return _command_duplicate(claim.owner, photo)
-        log.exception("ingest integrity error (machine=%s event=%s)", photo.machine_id, photo.event_id)
+        log.exception("ingest integrity error (machine=%s event=%s)", photo.machine_id, photo.event_id,
+                      extra=jl(event="ingest_integrity_error", machine_id=photo.machine_id, event_id=photo.event_id))
         raise IngestError(503, "database_unavailable", "접수를 기록하지 못했습니다. 잠시 후 다시 보내 주세요.")
     except SQLAlchemyError:
         db.session.rollback()
-        log.exception("ingest transaction failed (machine=%s event=%s)", photo.machine_id, photo.event_id)
+        log.exception("ingest transaction failed (machine=%s event=%s)", photo.machine_id, photo.event_id,
+                      extra=jl(event="ingest_failed", machine_id=photo.machine_id, event_id=photo.event_id))
         raise IngestError(503, "database_unavailable", "접수를 기록하지 못했습니다. 잠시 후 다시 보내 주세요.")
+
+    log.info("job %s accepted", job_id, extra=jl(
+        event="job_accepted", job_id=job_id, event_id=photo.event_id, session_id=photo.session_id, seq=photo.seq,
+        machine_id=photo.machine_id, device_event=photo.event))
 
     # 4. immediate send (an optimisation; the relay is the guarantee)
     status = _publish_now(job_id, photo.machine_id)
@@ -355,10 +364,13 @@ def _publish_now(job_id: uuid.UUID, machine_id: int) -> str:
             queue.send(job_id, machine_id, fast=True)   # intake only: fail fast, the relay retries
         except QueueError as exc:
             log.warning("queue send failed, relay will retry (job=%s code=%s retryable=%s)",
-                        job_id, exc.code, exc.retryable)
+                        job_id, exc.code, exc.retryable,
+                        extra=jl(event="job_publish_failed", job_id=job_id, machine_id=machine_id, code=exc.code,
+                                 retryable=exc.retryable, path="ingest"))
             _record_send_failure(job_id, exc, utcnow())
             return JobStatus.PENDING_PUBLISH
         _mark_queued(job_id, utcnow())
+        log.info("job %s published", job_id, extra=jl(event="job_published", job_id=job_id, machine_id=machine_id, path="ingest"))
         return JobStatus.QUEUED
     except SQLAlchemyError:
         # The job is committed; only its bookkeeping failed. It stays pending_publish (and may already be in

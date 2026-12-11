@@ -6,6 +6,8 @@ service function, so the API no longer depends on notification delivery at all.
 """
 import logging
 
+from ..jsonlog import jl, mask_email
+
 log = logging.getLogger(__name__)
 
 
@@ -24,7 +26,8 @@ class ConsoleEmailSender:
     name = "console"
 
     def send(self, to: str, subject: str, body: str) -> None:
-        log.info("[EMAIL to=%s] %s | %s", to, subject, body.replace("\n", " / "))
+        # 수신자는 마스킹, 본문은 길이만(R4: 관리자 이메일·내용이 로그에 남지 않게). 실제 발송 경로는 없다(console 전용).
+        log.info("[EMAIL to=%s] %s | body %d chars", mask_email(to), subject, len(body), extra=jl(event="email_console", subject_len=len(subject)))
 
 
 def build_publisher(config) -> object:

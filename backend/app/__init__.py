@@ -1,5 +1,4 @@
 """Parking Guardian backend application factory."""
-import logging
 from pathlib import Path
 
 from flask import Flask
@@ -15,10 +14,11 @@ def create_app(test_config: dict | None = None) -> Flask:
     from .api import register_blueprints
     from .cli import register_cli
     from .errors import register_error_handlers
+    from .jsonlog import configure_logging, init_request_logging
     from .extensions import db, migrate
     from .metrics import init_metrics
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    configure_logging()   # JSON 한 줄 로그(R4-1). 세 컴포넌트(backend·relay·inference-worker)가 같은 이미지라 service 는 명령줄로 판별
 
     app = Flask(__name__)
     app.config.from_object(Config)
@@ -46,6 +46,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     )
 
+    init_request_logging(app)
     register_error_handlers(app)
     register_blueprints(app)
     init_metrics(app)

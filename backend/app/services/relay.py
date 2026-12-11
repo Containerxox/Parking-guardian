@@ -39,6 +39,7 @@ from .. import adapters, metrics
 from ..adapters.queue import QueueError, QueueMessage
 from ..extensions import db
 from ..health_files import HealthFiles
+from ..jsonlog import jl
 from ..models import (DetectionJob, DetectionResult, DeviceCommand, DeviceSession, EffectsStatus, JobStatus, Machine,
                       as_utc, utcnow)
 from .worker import JudgementWorker
@@ -200,7 +201,9 @@ class OutboxRelay:
             try:
                 queue.send(job.id, job.machine_id)
             except QueueError as exc:
-                log.warning("relay send failed (job=%s code=%s retryable=%s)", job.id, exc.code, exc.retryable)
+                log.warning("relay send failed (job=%s code=%s retryable=%s)", job.id, exc.code, exc.retryable,
+                            extra=jl(event="job_publish_failed", job_id=job.id, machine_id=job.machine_id, code=exc.code,
+                                     retryable=exc.retryable, path="relay"))
                 _record_send_failure(job, exc, now)
                 metrics.RELAY_PUBLISH.labels("failure").inc()
                 metrics.SQS_API_ERRORS.labels("send").inc()
@@ -213,6 +216,7 @@ class OutboxRelay:
                 log.exception("relay could not mark job %s queued", job.id)
                 break
             sent += 1
+            log.info("job %s published", job.id, extra=jl(event="job_published", job_id=job.id, machine_id=job.machine_id, path="relay"))
             metrics.RELAY_PUBLISH.labels("success").inc()
             metrics.RELAY_PUBLISH_DELAY.observe(max(0.0, (now - as_utc(job.created_at)).total_seconds()))
         db.session.commit()
@@ -300,7 +304,8 @@ class OutboxRelay:
             db.session.commit()
             if changed:
                 stats[key] += 1
-                log.warning("job %s recovered: %s (was %s)", job_id, key, status)
+                log.warning("job %s recovered: %s (was %s)", job_id, key, status,
+                            extra=jl(event="job_recovered", job_id=job_id, outcome=key, previous_status=status))
         return stats
 
     def _report_open_jobs(self) -> tuple[int, float]:
@@ -359,7 +364,9 @@ class OutboxRelay:
             .execution_options(synchronize_session=False))
         db.session.commit()   # the database records it first; only then the message goes
         self._delete_dead_letter(queue, message)
-        log.warning("job %s dead-lettered (machine=%s): %s", job.id, job.machine_id, reason)
+        log.warning("job %s dead-lettered (machine=%s): %s", job.id, job.machine_id, reason,
+                    extra=jl(event="job_dead_lettered", job_id=job.id, event_id=job.event_id, session_id=job.session_id, seq=job.seq,
+                             machine_id=job.machine_id, receive_count=message.receive_count))
         return "dead_lettered"
 
     def _keep(self, queue, message: QueueMessage, reason: str) -> str:

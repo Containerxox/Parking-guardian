@@ -51,6 +51,7 @@ from ..adapters.queue import QueueError, QueueMessage
 from ..adapters.storage import build_image_key, sniff_image_type
 from ..extensions import db
 from ..health_files import HealthFiles
+from ..jsonlog import jl
 from ..models import (CommandStatus, CommandType, DetectionJob, DetectionResult, DeviceCommand, DeviceEvent,
                       DeviceSession, EffectsStatus, HistoryAction, ImageStatus, JobStatus, Machine, SessionStatus,
                       Verdict, Violation, as_utc, utcnow)
@@ -192,7 +193,9 @@ class JudgementWorker:
             return handled
         report = self.prepare()
         if report:
-            log.info("judge-worker %s ready: %s", self.worker_id, " ".join(f"{k}={v}" for k, v in report.items()))
+            log.info("judge-worker %s ready: %s", self.worker_id, " ".join(f"{k}={v}" for k, v in report.items()),
+                     extra=jl(event="worker_ready", worker_id=self.worker_id, **{f"ready_{k}": v for k, v in report.items()
+                                                                              if isinstance(v, (int, float, str, bool))}))
         self.health.mark_ready()           # 모델 준비 완료 + 이제부터 소비한다 (K8s Ready의 기준)
         try:
             while not self.stopping and (not max_messages or handled < max_messages):
@@ -289,12 +292,15 @@ class JudgementWorker:
             return self._isolate(message, "no such job")
         job_id = job.id
         received_at = as_utc(job.received_at)
+        ids = dict(event_id=job.event_id, session_id=job.session_id, seq=job.seq, machine_id=job.machine_id)   # 로그용(롤백 전에 읽는다)
         db.session.rollback()   # end the read transaction before anything slow
 
         attempt = self._claim(job_id)
         if attempt is None:
             return self._not_claimed(job_id, message)
         self._claimed_at = time.perf_counter()
+        log.info("job %s claimed (attempt %s)", job_id, attempt,
+                 extra=jl(event="job_claimed", job_id=job_id, attempt=attempt, worker_id=self.worker_id, receive_count=message.receive_count, **ids))
 
         try:
             image = adapters.storage().read(job.s3_key)
@@ -313,7 +319,8 @@ class JudgementWorker:
             self._delete(message)
             return "rejected"
         except Exception as exc:
-            log.warning("inference failed for job %s: %s", job_id, type(exc).__name__)
+            log.warning("inference failed for job %s: %s", job_id, type(exc).__name__,
+                        extra=jl(event="inference_failed", job_id=job_id, error_type=type(exc).__name__, worker_id=self.worker_id, **ids))
             self._release(job_id, attempt, f"inference: {type(exc).__name__}")
             return "retry"
 
@@ -321,20 +328,26 @@ class JudgementWorker:
             applied = self._apply(job_id, attempt, result)
         except Exception:
             db.session.rollback()
-            log.exception("applying job %s failed; rolled back", job_id)
+            log.exception("applying job %s failed; rolled back", job_id,
+                          extra=jl(event="job_apply_failed", job_id=job_id, worker_id=self.worker_id, **ids))
             self._release(job_id, attempt, "apply failed")
             return "retry"
         if applied is None:
             return "lost_claim"   # another worker owns the job now; it will delete the message
         self._committed = applied          # the commit in _apply succeeded: only now does a verdict count
         self._observe_e2e(received_at)
+        # job_done / job_stale: stale 는 순서 가드가 상태를 건드리지 않은 정상 처리다(info). 판정은 저장됨.
+        log.info("job %s %s (verdict=%s)", job_id, applied.status, result.verdict,
+                 extra=jl(event=f"job_{applied.status}", job_id=job_id, verdict=str(result.verdict), worker_id=self.worker_id,
+                          violation_created=applied.created, duration_ms=round((time.perf_counter() - self._claimed_at) * 1000, 1), **ids))
 
         if applied.created:
             try:
                 self._run_effects(job_id)
             except Exception:
                 db.session.rollback()
-                log.exception("effects of job %s interrupted; they run again on redelivery", job_id)
+                log.exception("effects of job %s interrupted; they run again on redelivery", job_id,
+                              extra=jl(event="job_effects_interrupted", job_id=job_id, worker_id=self.worker_id, **ids))
                 return "retry"
         self._delete(message)
         return applied.status
@@ -402,7 +415,8 @@ class JudgementWorker:
                                 .with_for_update().execution_options(populate_existing=True))
         if job.status != JobStatus.PROCESSING or job.claim_attempt != attempt:
             db.session.rollback()   # fencing: another worker re-claimed the job after our lease expired
-            log.info("job %s was re-claimed (attempt %s is stale); dropping this result", job_id, attempt)
+            log.info("job %s was re-claimed (attempt %s is stale); dropping this result", job_id, attempt,
+                     extra=jl(event="job_lost_claim", job_id=job_id, attempt=attempt, worker_id=self.worker_id))
             return None
 
         apply, switch = _guard(machine, job)
