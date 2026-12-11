@@ -138,3 +138,12 @@ def test_variants_are_deterministic_jpegs():
     v1 = ac.make_variants(buf.tobytes(), 3)
     v2 = ac.make_variants(buf.tobytes(), 3)
     assert [n for n, _ in v1] == ["flip", "scale75", "bright+30"] and v1 == v2
+
+
+def test_job_status_counts_and_statuses():
+    import e2e_bench as e
+    rows = [{"status": "done"}, {"status": "stale"}, {"status": "rejected"}, {"status": "processing"}]
+    c = e.job_status_counts(rows, 5)
+    assert c == {"done": 1, "stale": 1, "rejected": 1, "dead_lettered": 0, "unfinished": 1, "missing": 1, "sent": 5}
+    r = [{"event_id": "a", "status": "stale", "received_at": "2026-12-11T00:00:00", "updated_at": "2026-12-11T00:00:02"}]
+    assert e.job_times(r) == [] and len(e.job_times(r, ("done", "stale"))) == 1

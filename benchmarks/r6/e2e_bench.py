@@ -139,15 +139,35 @@ class Db:
         return json.loads(self.p.stdout.readline())
 
 
-def job_times(rows: list[dict]) -> list[dict]:
-    """detection_jobs 행 → 접수→판정 초. received_at·updated_at 이 모두 있고 상태가 끝난(done) 것만."""
+TERMINAL = ("done", "stale", "rejected", "dead_lettered")  # 더 이상 바뀌지 않는 상태
+
+
+def job_status_counts(rows: list[dict], sent: int) -> dict:
+    """상태별 건수. done=성공, stale=판정은 저장됐지만 순서 가드로 상태 미반영(정상 처리), rejected·dead_lettered=실패,
+    unfinished=아직 끝나지 않음, missing=DB 에서 못 찾음. 합이 sent 와 같다."""
+    c = {k: 0 for k in ("done", "stale", "rejected", "dead_lettered")}
+    unfinished = 0
+    for r in rows:
+        st = r.get("status")
+        if st in c:
+            c[st] += 1
+        else:
+            unfinished += 1
+    c["unfinished"] = unfinished
+    c["missing"] = sent - len(rows)
+    c["sent"] = sent
+    return c
+
+
+def job_times(rows: list[dict], statuses: tuple = ("done",)) -> list[dict]:
+    """detection_jobs 행 → 접수→판정 초. received_at·updated_at 이 모두 있고 상태가 statuses 에 드는 것만."""
     out = []
     for r in rows:
-        if r.get("status") != "done" or not r.get("received_at") or not r.get("updated_at"):
+        if r.get("status") not in statuses or not r.get("received_at") or not r.get("updated_at"):
             continue
         a = datetime.fromisoformat(r["received_at"]).timestamp()
         b = datetime.fromisoformat(r["updated_at"]).timestamp()
-        out.append({"event_id": r["event_id"], "e2e_s": b - a, "done_at": b})
+        out.append({"event_id": r["event_id"], "status": r["status"], "e2e_s": b - a, "done_at": b})
     return out
 
 
@@ -163,8 +183,12 @@ def send_one(OutboxItem, post_job, key, image: bytes):
     sid = str(uuid.uuid4())
     it = OutboxItem.new(sid, 1, "arrived", image, time.time)
     t0 = time.time()
-    res = post_job(API, key, it, timeout=(5, 120))
-    return {"event_id": it.event_id, "session_id": sid, "client_send": t0, "client_resp": time.time(), "outcome": res.kind}
+    try:
+        res = post_job(API, key, it, timeout=(5, 120))
+        outcome = res.kind
+    except Exception as e:  # 클라이언트 쪽 전송 오류(타임아웃 등). 서버가 받았는지는 DB 로 따로 확인한다
+        outcome = f"exception:{type(e).__name__}"
+    return {"event_id": it.event_id, "session_id": sid, "client_send": t0, "client_resp": time.time(), "outcome": outcome}
 
 
 def wait_jobs(db: Db, events: list[str], timeout: float) -> list[dict]:
@@ -172,7 +196,7 @@ def wait_jobs(db: Db, events: list[str], timeout: float) -> list[dict]:
     ids = ",".join(f"'{e}'" for e in events)
     while time.time() < end:
         rows = db.q(f"select event_id,status,received_at,updated_at from detection_jobs where event_id in ({ids})")
-        if isinstance(rows, list) and sum(r["status"] == "done" for r in rows) == len(events):
+        if isinstance(rows, list) and len(rows) == len(events) and all(r["status"] in TERMINAL for r in rows):
             return rows
         time.sleep(1.0)
     return db.q(f"select event_id,status,received_at,updated_at from detection_jobs where event_id in ({ids})")
@@ -188,10 +212,12 @@ def collect_pod_timeline(pod: dict, events: list[dict], nodeclaims: list[dict], 
     main = (st.get("containerStatuses") or [{}])[0].get("state", {}).get("running", {})
     node_name = pod["spec"].get("nodeName")
     nc = next((c for c in nodeclaims if c.get("status", {}).get("nodeName") == node_name), None)
-    pulls = []
+    pulls, cached = [], []
     for e in events:
-        if e.get("reason") == "Pulled" and "in " in e.get("message", ""):
-            pulls.append({"message": e["message"], "ts": parse_ts(e.get("lastTimestamp") or e.get("eventTime"))})
+        if e.get("reason") != "Pulled":
+            continue
+        item = {"message": e.get("message", ""), "ts": parse_ts(e.get("lastTimestamp") or e.get("eventTime"))}
+        (cached if "already present" in e.get("message", "") else pulls).append(item)
     return {
         "pod": pod["metadata"]["name"], "node": node_name, "node_created": parse_ts((nodes.get(node_name) or {}).get("metadata", {}).get("creationTimestamp")),
         "pod_created": parse_ts(pod["metadata"].get("creationTimestamp")), "scheduled": conds.get("PodScheduled"),
@@ -200,7 +226,8 @@ def collect_pod_timeline(pod: dict, events: list[dict], nodeclaims: list[dict], 
         "nodeclaim_initialized": next((parse_ts(c.get("lastTransitionTime")) for c in (nc or {}).get("status", {}).get("conditions", []) if c["type"] == "Initialized"), None),
         "init_started": parse_ts(init.get("startedAt")), "init_finished": parse_ts(init.get("finishedAt")),
         "main_started": parse_ts(main.get("startedAt")), "initialized": conds.get("Initialized"), "ready": conds.get("Ready"),
-        "image_pulls": pulls,
+        "image_pulls": pulls, "image_already_present": cached,
+        "image_cache": ("miss(풀 발생)" if pulls and not cached else "hit(이미 있음)" if cached and not pulls else "일부" if pulls and cached else None),
     }
 
 
@@ -214,9 +241,11 @@ def do_cold(args) -> None:
     cycles = []
     for i in range(1, args.cycles + 1):
         print(f"[cold {i}/{args.cycles}] 대상 {WORKER}", flush=True)
-        end = time.time() + 900  # 대상 Worker 가 0 개가 될 때까지(KEDA 축소 + 노드 정리)
-        while time.time() < end and kjson("get", "pods", "-l", f"app.kubernetes.io/name={WORKER}")["items"]:
-            time.sleep(5)
+        end = time.time() + max(args.settle, 900)  # Worker 0개 → inference 노드 0개가 될 때까지(KEDA 축소 + Karpenter 노드 정리). 매 사이클 신규 노드에서 시작
+        while time.time() < end and (kjson("get", "pods", "-l", f"app.kubernetes.io/name={WORKER}")["items"]
+                                     or kjson("get", "nodes", "-l", "pg/pool=inference")["items"]):
+            time.sleep(10)
+        time.sleep(5)
         sent = send_one(OutboxItem, post_job, key, image)
         rows = wait_jobs(db, [sent["event_id"]], 600)
         pods = kjson("get", "pods", "-l", f"app.kubernetes.io/name={WORKER}")["items"]
@@ -224,11 +253,14 @@ def do_cold(args) -> None:
         ncs = json.loads(kc("get", "nodeclaims.karpenter.sh", "-o", "json")[0] or '{"items":[]}')["items"]
         nodes = {n["metadata"]["name"]: n for n in kjson("get", "nodes")["items"]}
         logs = kc("logs", pods[0]["metadata"]["name"], "-c", WORKER)[0] if pods else ""
-        cycles.append({"cycle": i, "sent": sent, "job": rows, "timeline": [collect_pod_timeline(p, [e for e in events if e["involvedObject"].get("name") == p["metadata"]["name"]], ncs, nodes) for p in pods],
+        tl = [collect_pod_timeline(p, [e for e in events if e["involvedObject"].get("name") == p["metadata"]["name"]], ncs, nodes) for p in pods]
+        for t in tl:  # 이 사이클에서 노드가 새로 만들어졌는가(접수 5초 전 이후 생성)
+            t["new_node_this_cycle"] = None if t["node_created"] is None else t["node_created"] >= sent["client_send"] - 5
+        cycles.append({"cycle": i, "sent": sent, "job": rows, "status_counts": job_status_counts(rows, 1), "timeline": tl,
                        "worker_log_tail": logs[-3000:]})
         r6lib.write_json(Path(args.out) / f"cold-cycle{i}.json", cycles[-1])
         print(f"  사이클 {i} 저장(원본)", flush=True)
-        time.sleep(args.settle)  # 노드가 사라질 시간(Karpenter 통합 지연)을 기다린다
+
     r6lib.write_json(Path(args.out) / "cold-all.json", {"conditions": r6lib.conditions({"backend": args.backend}), "cycles": cycles})
 
 
@@ -250,9 +282,15 @@ def do_throughput(args) -> None:
             print(f"[throughput {rep}/{args.repeats}] {args.jobs}건", flush=True)
             with ThreadPoolExecutor(8) as ex:  # 접수는 빠르게(202), 처리는 Worker 가 한 건씩
                 sent = list(ex.map(lambda i: send_one(OutboxItem, post_job, key, images[i % len(images)]), range(args.jobs)))
-            rows = wait_jobs(db, [s["event_id"] for s in sent], 900)
-            jt = job_times(rows)
-            results.append({"repeat": rep, "sent": len(sent), "done": len(jt), "jobs_per_second": throughput_from_done([j["done_at"] for j in jt]),
+            ok_ids = [x["event_id"] for x in sent if not x["outcome"].startswith("exception:")]
+            wait_jobs(db, ok_ids, 900)  # 전송 오류 건은 기다리지 않고, 마지막에 DB 에 들어갔는지만 본다
+            ids = ",".join(f"'{x['event_id']}'" for x in sent)
+            rows = db.q(f"select event_id,status,received_at,updated_at from detection_jobs where event_id in ({ids})")
+            jt = job_times(rows, ("done", "stale"))
+            counts = job_status_counts(rows, len(sent))
+            results.append({"repeat": rep, "sent": len(sent), "status_counts": counts, "processed": len(jt),
+                            "client_outcomes": {k: sum(1 for x in sent if x["outcome"] == k) for k in {x["outcome"] for x in sent}},
+                            "jobs_per_second": throughput_from_done([j["done_at"] for j in jt]),
                             "e2e_s": r6lib.summarize([j["e2e_s"] for j in jt]), "jobs": jt})
             r6lib.write_json(Path(args.out) / f"throughput-rep{rep}.json", results[-1])
     finally:
