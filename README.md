@@ -82,7 +82,7 @@ Prototype과 Phase 1 코드는 이 브랜치에서 제거했습니다. 필요하
 |---|---|
 | Frontend | React 19, React Router 7, Vite 8, nginx(컨테이너 서빙) |
 | Backend | Python 3.12, Flask 3, Flask-SQLAlchemy, SQLAlchemy 2, Alembic(Flask-Migrate), PyJWT, bcrypt, gunicorn |
-| AI | YOLOv5(PyTorch CPU). 앞유리 탐지 모델 + 스티커 탐지 모델 2단계 판정 |
+| AI | YOLOv5 로 학습한 모델을 ONNX Runtime(CPU)으로 추론. 앞유리 탐지 모델 + 스티커 탐지 모델 2단계 판정 (PyTorch 추론은 R6-4 에서 제거, 학습·변환 자료는 `benchmarks/onnx/` 와 태그 `pre-r6-4-pytorch` 에 보존) |
 | Database | PostgreSQL 16(Docker Compose, AWS RDS). 로컬 단독 실행은 SQLite |
 | Storage / Queue | Amazon S3(사진, `STORAGE_BACKEND=s3`), Amazon SQS FIFO + DLQ(`QUEUE_BACKEND=sqs`), boto3. 로컬은 에뮬레이터(Moto, ElasticMQ) |
 | 장비 | Raspberry Pi, picamera2, 차량 점유 판정용 YOLO26s(NCNN) |
@@ -161,7 +161,7 @@ SQS --> Judge Worker: 작업 선점 -> YOLO 판정 -> 사건 묶기 -> 위반 �
 |---|---|
 | `SECRET_KEY`, `JWT_SECRET` | 서명 키. 로컬 개발에서는 임의 값 사용, 서버에서는 반드시 변경 |
 | `DATABASE_URL` | 미설정 시 `backend/instance/` 아래 SQLite. PostgreSQL이면 `postgresql+psycopg://...` |
-| `INFERENCE_BACKEND` | `yolo`(PyTorch, Worker 기본), `onnx`(ONNX Runtime, Worker 선택), `mock`(테스트), `none`(모델을 쓰지 않는 API와 Relay). 그 밖의 값은 시작 시 오류. 자세한 내용은 `backend/README.md` |
+| `INFERENCE_BACKEND` | `onnx`(ONNX Runtime, Worker 기본), `mock`(테스트), `none`(모델을 쓰지 않는 API와 Relay). `yolo` 를 포함한 그 밖의 값은 시작 시 오류. 자세한 내용은 `backend/README.md` |
 | `STORAGE_BACKEND` | `local`(기본) 또는 `s3`(`S3_BUCKET` 필요) |
 | `QUEUE_BACKEND` | `sqs`일 때 Phase 2 비동기 경로 사용(`SQS_QUEUE_URL`, `SQS_DLQ_URL` 필요) |
 | `SEED_DEMO_DATA` | `1`이면 시작 시 데모 계정과 장비 생성 |
