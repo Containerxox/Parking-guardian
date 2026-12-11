@@ -150,7 +150,7 @@ SQS --> Judge Worker: 작업 선점 -> YOLO 판정 -> 사건 묶기 -> 위반 �
 ### 사전 준비
 
 - Python 3.12, Node.js(프론트엔드 컨테이너는 Node 22 사용), Docker Desktop(컨테이너 실행 시)
-- 실제 AI 판정을 쓰려면 모델 파일 `backend/models/default.pt`(앞유리), `backend/models/last.pt`(스티커)와 저장소 루트의 `yolov5/` 폴더(ultralytics/yolov5)가 필요합니다. 둘 다 Git에 없습니다.
+- 실제 AI 판정을 쓰려면 ONNX 모델 파일 `backend/models/onnx/default.onnx`(앞유리), `backend/models/onnx/last.onnx`(스티커)가 필요합니다(`benchmarks/onnx` 로 변환). 없으면 `INFERENCE_BACKEND=mock`.
 - 모델 없이 시험하려면 `INFERENCE_BACKEND=mock`을 사용하세요. 파일 이름으로 판정을 흉내 냅니다.
 
 ### 주요 환경변수
@@ -190,7 +190,7 @@ Vite 개발 서버는 화면의 API 주소 `/api/v1`을 백엔드로 넘겨 줍�
 
 데모 계정은 `super@pg.local`(운영자), `kim@a.com`, `lee@a.com`, `park@a.com`, `choi@b.com`(회사 관리자)입니다. 비밀번호는 `SEED_ADMIN_PASSWORD`로 정하거나, 비우면 로컬 전용 기본값이 쓰입니다.
 
-AI 모델까지 쓰려면 `backend/README.md`의 "처음 한 번" 절차(torch, YOLOv5 설치)를 따르세요.
+AI 모델까지 쓰려면 `backend/README.md`의 "처음 한 번" 절차(onnxruntime 설치, ONNX 모델 준비)를 따르세요.
 
 ### 방법 2. Docker Compose (Phase 2 전체 스택)
 
@@ -202,7 +202,7 @@ docker compose down -v           # 정지하고 이 스택의 데이터까지 �
 
 - 화면 http://127.0.0.1:8080, API http://127.0.0.1:15000/api/v1, PostgreSQL 127.0.0.1:15432
 - AWS에 연결되지 않습니다. S3와 SQS는 에뮬레이터이고 자격 증명은 로컬용 더미입니다.
-- Worker는 실제 YOLO 모델(`backend/models/`)과 저장소 루트의 `yolov5/` 폴더를 전제로 합니다. 처음 빌드는 torch 때문에 오래 걸립니다.
+- Worker는 ONNX 모델(`backend/models/onnx/default.onnx`, `last.onnx`)을 전제로 합니다. 이미지에는 onnxruntime·OpenCV 만 들어 있어 빌드가 빠릅니다(PyTorch 는 R6-4 에서 제거).
 - 컨테이너 이름과 네트워크 이름이 `pg-phase2`로 시작하는 것은 `integration/phase2/`의 시험 스크립트가 이 이름으로 찾기 때문입니다.
 
 > 방법 1(Docker 없이 실행)은 관리자 화면과 API만 확인할 수 있습니다. 사진 접수와 판정은 큐와 Worker가 있어야 동작하므로 방법 2를 쓰세요.
@@ -220,7 +220,7 @@ backend\venv\Scripts\python device\pc_event_test.py --server http://127.0.0.1:15
 
 ```powershell
 cd backend
-python -m pytest tests -q        # 기본은 SQLite와 mock 추론이라 Docker도 torch도 필요 없습니다
+python -m pytest tests -q        # 기본은 SQLite와 mock 추론이라 Docker도 AI 라이브러리도 필요 없습니다
 # PostgreSQL(운영과 같은 DB)로 돌리려면: docker compose up -d db 후 TEST_DATABASE_URL, TEST_MIGRATION_DATABASE_URL 지정 (backend/tests/conftest.py 머리말 참고)
 cd ..
 python -m pytest device -q       # 장비 클라이언트 테스트

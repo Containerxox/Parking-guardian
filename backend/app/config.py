@@ -94,13 +94,10 @@ class Config:
     MAX_CONTENT_LENGTH = int(os.environ.get("MAX_UPLOAD_MB", "15")) * 1024 * 1024
 
     # --- AI inference ---
-    # yolo = load the models in this process (the judgement Worker); mock = no model, for tests;
-    # none = this process never judges a photo (API, Relay).
-    INFERENCE_BACKEND = os.environ.get("INFERENCE_BACKEND", "yolo")  # yolo (PyTorch) | onnx (ONNX Runtime) | mock | none; others are an error
-    YOLOV5_DIR = os.environ.get("YOLOV5_DIR", str(BASE_DIR.parent / "yolov5"))
-    WINDOW_MODEL_PATH = os.environ.get("WINDOW_MODEL_PATH", str(BASE_DIR / "models" / "default.pt"))
-    STICKER_MODEL_PATH = os.environ.get("STICKER_MODEL_PATH", str(BASE_DIR / "models" / "last.pt"))
-    # INFERENCE_BACKEND=onnx: the same two models exported by benchmarks/onnx (dynamic shape, FP32, opset 17)
+    # onnx = load the two models in this process with ONNX Runtime (the judgement Worker); mock = no model, for tests;
+    # none = this process never judges a photo (API, Relay). Others are an error (the PyTorch value "yolo" was removed in R6-4).
+    INFERENCE_BACKEND = os.environ.get("INFERENCE_BACKEND", "onnx")
+    # The two models exported by benchmarks/onnx (dynamic shape, FP32, opset 17)
     WINDOW_ONNX_PATH = os.environ.get("WINDOW_ONNX_PATH", str(BASE_DIR / "models" / "onnx" / "default.onnx"))
     STICKER_ONNX_PATH = os.environ.get("STICKER_ONNX_PATH", str(BASE_DIR / "models" / "onnx" / "last.onnx"))
     ONNX_NUM_THREADS = int(os.environ.get("ONNX_NUM_THREADS", "0"))  # ONNX Runtime intra-op threads; 0 = its default
@@ -108,9 +105,6 @@ class Config:
     WINDOW_CONF = float(os.environ.get("WINDOW_CONF", "0.25"))
     STICKER_CONF = float(os.environ.get("STICKER_CONF", "0.5"))
     INFERENCE_IMAGE_SIZE = int(os.environ.get("INFERENCE_IMAGE_SIZE", "640"))
-    # torch intra-op threads. 0 = leave the torch default (the number of cores it sees). The operating value is
-    # chosen from measurements on the real nodes (REDESIGN_PLAN Stage 3b).
-    TORCH_NUM_THREADS = int(os.environ.get("TORCH_NUM_THREADS", "0"))
     # Background model load: total attempts and the base wait between them (waits grow: delay x attempt).
     MODEL_LOAD_ATTEMPTS = int(os.environ.get("MODEL_LOAD_ATTEMPTS", "3"))
     MODEL_LOAD_RETRY_SECONDS = float(os.environ.get("MODEL_LOAD_RETRY_SECONDS", "5"))

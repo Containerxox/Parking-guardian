@@ -1,7 +1,6 @@
 """Does the Worker judge photos the same way with each inference backend? (Stage 3b)
 
-    python judgement.py yolo      # PyTorch Worker
-    python judgement.py onnx      # ONNX Runtime Worker (same image with WORKER_INFERENCE_BACKEND=onnx, or the inference-worker-onnx image)
+    python judgement.py onnx      # ONNX Runtime Worker (the only Worker since R6-4)
 
 Run it against the pg-phase2 stack with the matching Worker running. It sends the four sample photos through the real path
 (API -> S3 -> SQS -> Worker -> PostgreSQL) and checks, per photo, the verdict the Worker stored, and which backend stored it
@@ -18,8 +17,8 @@ import sys
 
 from harness import *  # noqa: F401,F403
 
-backend = sys.argv[1] if len(sys.argv) > 1 else "yolo"
-assert backend in ("yolo", "onnx"), "usage: judgement.py yolo|onnx"
+backend = sys.argv[1] if len(sys.argv) > 1 else "onnx"
+assert backend == "onnx", "usage: judgement.py [onnx]  (the PyTorch Worker was removed in R6-4; it is in git tag pre-r6-4-pytorch)"
 guard()
 IMG_PERMITTED = open(os.path.join(ROOT, "backend/uploads/sample_e.jpg"), "rb").read()
 

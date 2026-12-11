@@ -1,19 +1,19 @@
-"""YoloInference.preload(): load the models and run both of them once, synchronously, before anything is consumed (P5, ADR 0019).
+"""OnnxInference.preload(): load the models and run both of them once, synchronously, before anything is consumed (P5, ADR 0019).
 
 Why a new method: warm_up() (gunicorn) loads in a background thread and returns at once, so the API can answer /healthz
 while /readyz stays 503. A queue worker has no such readiness gate: it must not call receive() until the models are in
 memory and have run once, otherwise the first message pays the load (25-35 s locally) inside its 55-second lease.
 
 Two costs are measured separately, because they behave differently on a fresh Pod:
-  load_seconds             torch.hub.load of the two checkpoints (disk -> memory)
+  load_seconds             creating the two ONNX Runtime sessions (disk -> memory)
   first_inference_seconds  the first forward pass of both models (allocator, kernel and thread-pool start-up)
   second_inference_seconds the same forward pass again = the steady cost
-No torch or checkpoint is touched here: the load and the forward pass are replaced by fakes.
+No onnxruntime session or model file is touched here: the load and the forward pass are replaced by fakes.
 """
 import pytest
 
 from app import metrics
-from app.adapters.inference import InferenceError, MockInference, YoloInference
+from app.adapters.inference import InferenceError, MockInference, OnnxInference
 
 
 class FakeClock:
@@ -26,9 +26,9 @@ class FakeClock:
         return self.values.pop(0)
 
 
-class FakeYolo(YoloInference):
+class FakeYolo(OnnxInference):
     def __init__(self, load_failures=0, forward_failures=0, **kwargs):
-        super().__init__("yolov5", "window.pt", "sticker.pt", **kwargs)
+        super().__init__("window.onnx", "sticker.onnx", **kwargs)
         self.load_failures, self.forward_failures = load_failures, forward_failures
         self.loads = self.forwards = 0
         self.events = []
@@ -112,10 +112,10 @@ def test_the_throwaway_forward_pass_uses_a_blank_image_and_both_models(monkeypat
     """_warm_forward must reach the sticker model too: it is only used when a windshield is found, so a window-only warm-up would leave its
     first-call cost for the first real photo."""
     np = pytest.importorskip("numpy")
-    model = YoloInference("yolov5", "window.pt", "sticker.pt")
+    model = OnnxInference("window.onnx", "sticker.onnx")
     seen = []
     model._window_model, model._sticker_model = "window", "sticker"
-    monkeypatch.setattr(YoloInference, "_detect", staticmethod(lambda m, image, size: seen.append((m, image.shape, size)) or []))
+    monkeypatch.setattr(OnnxInference, "_detect", staticmethod(lambda m, image, size: seen.append((m, image.shape, size)) or []))
     model._warm_forward()
     assert [m for m, _, _ in seen] == ["window", "sticker"]
     assert all(isinstance(shape, tuple) and len(shape) == 3 for _, shape, _ in seen)

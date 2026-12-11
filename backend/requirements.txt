@@ -1,5 +1,5 @@
 # Parking Guardian backend (API server)
-# AI inference (torch, YOLOv5) is installed separately; see README.md
+# AI inference (ONNX Runtime, OpenCV, numpy) is installed separately; see README.md. torch / YOLOv5 are not used (removed in R6-4)
 Flask>=3.1,<4
 flask-cors>=6.0,<7
 Flask-SQLAlchemy>=3.1,<4

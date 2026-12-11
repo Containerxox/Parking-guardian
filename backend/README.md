@@ -33,15 +33,9 @@ python -m venv venv
 pip install -r requirements.txt
 
 # Worker 의 AI 추론까지 쓰려면 (API 만 쓸 때는 필요 없다. 없으면 INFERENCE_BACKEND=mock)
-# 확인된 조합: torch 2.14.1+cpu, torchvision 0.29.1+cpu, yolov5 commit 4add2af
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-git clone https://github.com/ultralytics/yolov5 ..\yolov5
-pip install -r ..\yolov5\requirements.txt       # opencv, numpy, pandas 포함
-# models\default.pt (앞유리), models\last.pt (스티커) 를 넣는다
-
-# ONNX Runtime 으로 돌리려면 (INFERENCE_BACKEND=onnx, 선택). torch 와 yolov5 는 필요 없다.
-# 확인된 조합: onnxruntime 1.32.0 + numpy 2.5.2. models\onnx\default.onnx, last.onnx 는 benchmarks\onnx 의 변환 스크립트로 만든다
-pip install onnxruntime==1.32.0
+# 확인된 조합: onnxruntime 1.32.0 + numpy 2.5.2 + opencv-python-headless 5.0.0.93. torch 와 yolov5 는 필요 없다.
+# models\onnx\default.onnx, last.onnx 는 benchmarks\onnx 의 변환 스크립트로 만든다
+pip install onnxruntime==1.32.0 numpy==2.5.2 opencv-python-headless==5.0.0.93
 
 flask --app wsgi db upgrade     # Table 생성
 flask --app wsgi seed           # 데모 데이터 입력, 계정과 장비 키가 출력된다
@@ -57,32 +51,30 @@ python wsgi.py                  # http://127.0.0.1:5000
 
 API 는 모델을 읽지 않는다(`INFERENCE_BACKEND=none`). 사진 판정은 큐를 읽는 Worker(`flask judge-worker`)가 한다. 사진 접수부터 판정까지 보려면 아래 "Docker Compose로 전체 실행"을 쓴다.
 
-### 추론 방식 선택 (`INFERENCE_BACKEND`)
+### 추론 방식 (`INFERENCE_BACKEND`)
 
-Worker 가 두 YOLOv5 모델을 어떻게 돌릴지 환경변수로 고른다. 기본은 `yolo`(PyTorch)이고 판정 규칙은 어느 쪽이든 같다.
+Worker 는 두 YOLOv5 모델(앞유리·스티커)을 **ONNX Runtime(CPU)** 으로 프로세스 안에서 돌린다. PyTorch 추론은 R6-4 에서 제거했다
+(같은 노드 교차 측정에서 분석 시간 −13 %, 이미지 압축 크기 3.5배 작음 → `docs/DECISIONS.md`). 제거 직전 코드는 git 태그 `pre-r6-4-pytorch` 에 있다.
 
 | 값 | 동작 | 필요한 것 |
 |---|---|---|
-| `yolo` (미설정 시 기본) | PyTorch (`torch.hub`, yolov5 AutoShape) | torch, torchvision, `../yolov5`, `models/*.pt` |
-| `onnx` | ONNX Runtime CPU. 같은 전처리·NMS·판정을 numpy로 구현(`app/adapters/onnx_yolo.py`) | onnxruntime, numpy, opencv, `models/onnx/*.onnx`. **torch·yolov5 불필요** |
+| `onnx` (미설정 시 기본) | ONNX Runtime CPU. yolov5 의 전처리·NMS·판정을 numpy 로 구현(`app/adapters/onnx_yolo.py`) | onnxruntime, numpy, opencv, `models/onnx/*.onnx`. torch·yolov5 불필요 |
 | `mock` | 파일 이름으로 판정(테스트) | 없음 |
 | `none` | 추론하지 않음(API, Relay) | 없음 |
 
-- 위 네 값이 아니면(오타, 빈 문자열, 예전 `http` 포함) **시작할 때 오류**로 멈춘다. 다른 방식으로 조용히 돌지 않는다. 앞뒤 공백과 대소문자는 무시한다.
-- ONNX 전용 변수: `WINDOW_ONNX_PATH`, `STICKER_ONNX_PATH`(기본 `models/onnx/default.onnx`, `last.onnx`), `ONNX_NUM_THREADS`(ONNX Runtime 스레드 수, 0 = ORT 기본값). 신뢰도 기준 `WINDOW_CONF`·`STICKER_CONF`, `WINDOW_CLASS_NAME`, `INFERENCE_IMAGE_SIZE`는 두 방식이 같은 값을 쓴다.
-- Docker Compose: `WORKER_INFERENCE_BACKEND=onnx docker compose up -d inference-worker` 는 같은 Worker 이미지를 ONNX 로 돌린다(기본은 yolo). torch 없는 이미지는 `docker compose --profile onnx up -d --build inference-worker-onnx`(먼저 `docker compose stop inference-worker`).
-- 이 선택은 **구현 준비 단계**다. PyTorch 와 ONNX 의 속도·정확도·자원 사용량 비교와 어느 쪽을 쓸지의 결정은 AWS 에 배포한 뒤(REDESIGN_PLAN Stage 3c)에 한다. 두 방식의 수치가 같다는 보장도 없다(런타임 간 부동소수점 차이로 임계값 근처 판정이 달라질 수 있음).
-- 같은 입력에서 두 방식의 결과가 같은지는 `tests/test_onnx_equivalence.py`(yolov5 원본과 비교), `integration/phase2/judgement.py yolo|onnx`(Compose 판정)로 확인한다.
+- 위 세 값이 아니면(오타, 빈 문자열, 제거된 `yolo`, 예전 `http` 포함) **시작할 때 오류**로 멈춘다. 앞뒤 공백과 대소문자는 무시한다.
+- 변수: `WINDOW_ONNX_PATH`, `STICKER_ONNX_PATH`(기본 `models/onnx/default.onnx`, `last.onnx`), `ONNX_NUM_THREADS`(ONNX Runtime 스레드 수, 0 = ORT 기본값). 신뢰도 기준 `WINDOW_CONF`·`STICKER_CONF`, `WINDOW_CLASS_NAME`, `INFERENCE_IMAGE_SIZE`.
+- 모델 변환은 `benchmarks/onnx/export_models.py`(torch 가 필요한 별도 환경), PyTorch 와의 동치 시험은 `benchmarks/onnx/pytorch_reference_tests/`(보존, 태그에서 재현)에 있다.
 
 설정은 `backend/.env` 로 바꾼다. 항목은 `.env.example` 참고. 기본 DB는 `instance/parking_guardian.db` (SQLite) 이고, `DATABASE_URL` 을 주면 PostgreSQL을 쓴다.
 
 ## Docker Compose로 전체 실행
 
-Python, Node.js, torch를 설치하지 않고 PostgreSQL, S3·SQS 에뮬레이터, API, Relay, Worker, Frontend를 한 번에 띄운다. Docker Desktop이 켜져 있어야 한다. AWS에는 연결되지 않는다.
+Python, Node.js, onnxruntime 을 설치하지 않고 PostgreSQL, S3·SQS 에뮬레이터, API, Relay, Worker, Frontend를 한 번에 띄운다. Docker Desktop이 켜져 있어야 한다. AWS에는 연결되지 않는다.
 
 ```powershell
 cd C:\parking_guardian\capston
-docker compose up -d --build     # 처음 빌드는 Worker 의 torch 때문에 몇 분 걸린다
+docker compose up -d --build     # Worker 이미지는 onnxruntime·OpenCV 만 설치한다(torch 없음)
 docker compose ps                # api 가 healthy 가 되면 준비 완료
 docker compose logs -f api       # 데모 계정이 여기에 출력된다
 docker compose down              # 정지. 데이터까지 지우려면 down -v
@@ -165,7 +157,7 @@ python -m pytest tests -q
 python -m pytest tests -q
 ```
 
-테스트는 기본으로 메모리 SQLite와 mock 추론을 쓰므로 torch도 Docker도 없이 돈다. 같은 테스트를 PostgreSQL에서 돌리려면 `TEST_DATABASE_URL` 을 준다.
+테스트는 기본으로 메모리 SQLite와 mock 추론을 쓰므로 AI 라이브러리도 Docker도 없이 돈다. 같은 테스트를 PostgreSQL에서 돌리려면 `TEST_DATABASE_URL` 을 준다.
 
 ```powershell
 $env:TEST_DATABASE_URL = "postgresql+psycopg://parking:parking_dev_password@127.0.0.1:5432/parking_guardian_test"

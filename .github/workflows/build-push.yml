@@ -10,14 +10,13 @@
 # 태그: 커밋 짧은 해시(7자). ECR 태그가 불변(IMMUTABLE)이라 같은 태그를 다시 푸시할 수 없으므로,
 #       이미 있는 태그면 빌드를 건너뛴다(같은 커밋을 재실행해도 실패하지 않는다).
 # 이미지 3개: Dockerfile 의 멀티 타깃을 컴포넌트마다 고른다.
-#       backend   --target api     API 만. torch / YOLOv5 / OpenCV 없음 (약 84 MB 압축). Relay(flask outbox-relay)도 이 이미지다
-#       inference-worker    --target inference-worker  API 의존성 + torch + YOLOv5 (압축 약 660 MB). Phase 2 판별 Worker(flask judge-worker)가 모델을 프로세스 안에서 돌리면서
-#                                  DB·S3·SQS 에 직접 접속한다. api 에는 torch 가 없어서 Worker 가 될 수 없다
+#       backend   --target api     API 만. onnxruntime / OpenCV 없음. Relay(flask outbox-relay)도 이 이미지다
+#       inference-worker    --target inference-worker  API 의존성 + onnxruntime + OpenCV(headless). torch 없음(R6-4: PyTorch 제거, ONNX 로 통일).
+#                                  Phase 2 판별 Worker(flask judge-worker)가 ONNX 모델을 프로세스 안에서 돌리면서 DB·S3·SQS 에 직접 접속한다
 #       frontend  (타깃 없음)
-#       ECR 리포지토리 parking-guardian/inference-worker 가 먼저 있어야 한다(infra data 스택 apply). 없으면 그 잡이 실패하고,
+#       ECR 리포지토리 parking-guardian/inference-worker 가 먼저 있어야 한다(infra shared 스택). 없으면 그 잡이 실패하고,
 #       update-config 가 모든 빌드를 기다리므로 **세 이미지 모두의 태그 갱신이 멈춘다**.
-# inference-worker 빌드는 YOLOv5 소스를 두 번째 빌드 컨텍스트 "yolov5" 로 받는다(Dockerfile 머리말). 로컬에선 docker-compose 가
-#       ../yolov5 를 넘기고, 여기서는 ultralytics/yolov5 를 로컬과 같은 커밋으로 checkout 해서 넘긴다. api 타깃은 쓰지 않는다.
+#       ONNX 모델(S3 v1-onnx/)은 이미지에 없다. Pod 의 initContainer 가 받는다.
 # 2단계: 세 이미지가 ECR 에 있으면 config 리포(Parking-guardian-config)의 overlays/dev/env/kustomization.yaml 에서 images: 의 newTag 세 줄을
 #       이 커밋 해시로 바꿔 커밋·푸시한다. 권한은 Fine-grained PAT(Secret CONFIG_REPO_TOKEN, config 리포 Contents 쓰기만).
 #       Argo CD 가 이 커밋을 보고 자동 적용한다.
@@ -46,8 +45,6 @@ env:
   # config 리포에서 dev 이미지 태그(images: newTag)가 있는 폴더. overlay 구조: apps/parking-guardian/overlays/<환경>/env/
   # (prod 승격 워크플로는 Stage 6 에서 별도로 만든다. 이 워크플로는 develop 이므로 dev 만 갱신한다.)
   CONFIG_PATH: apps/parking-guardian/overlays/dev/env
-  # 로컬 capston/yolov5 폴더와 같은 커밋 (ultralytics/yolov5, 2026-10-01). 바꾸면 Backend 이미지가 바뀐다.
-  YOLOV5_COMMIT: 4add2aff6e3d926586a3eab4659f3b498dd444a1
 
 jobs:
   build:
@@ -66,35 +63,17 @@ jobs:
           - component: backend
             context: ./backend
             target: api
-            yolov5: false
           - component: frontend
             context: ./frontend
             target: ""
-            yolov5: false
-          # Phase 2 Worker. 같은 backend/ 컨텍스트의 inference-worker 스테이지(API 의존성 + torch + YOLOv5)를 ECR parking-guardian/inference-worker 로 올린다.
+          # Phase 2 Worker. 같은 backend/ 컨텍스트의 inference-worker 스테이지(API 의존성 + onnxruntime + OpenCV)를 ECR parking-guardian/inference-worker 로 올린다.
           - component: inference-worker
             context: ./backend
             target: inference-worker
-            yolov5: true
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      # inference-worker 이미지는 2.7~2.9 GB(압축 전). 러너의 기본 디스크(약 14 GB 여유)가 빌드 캐시까지 감당하도록 안 쓰는 SDK 를 지운다.
-      - name: Free disk space (inference-worker)
-        if: matrix.yolov5
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Checkout YOLOv5 (inference-worker)
-        if: matrix.yolov5
-        uses: actions/checkout@v4
-        with:
-          repository: ultralytics/yolov5
-          ref: ${{ env.YOLOV5_COMMIT }}
-          path: yolov5
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -139,8 +118,6 @@ jobs:
           context: ${{ matrix.context }}
           # Dockerfile 의 멀티 타깃(api / inference-worker). frontend 는 Dockerfile 이 하나라 빈 문자열(= 무시).
           target: ${{ matrix.target }}
-          # inference-worker 만 두 번째 컨텍스트. 나머지는 빈 문자열이라 무시된다.
-          build-contexts: ${{ matrix.yolov5 && 'yolov5=./yolov5' || '' }}
           platforms: linux/amd64
           push: true
           provenance: false # 단일 매니페스트로 푸시(provenance 를 켜면 인덱스 + untagged 조각이 생긴다)

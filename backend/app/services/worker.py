@@ -180,7 +180,7 @@ class JudgementWorker:
         return self.stop.is_set()
 
     def prepare(self) -> dict:
-        """Load the models and run them once (YoloInference.preload) before anything is received. Adapters with nothing to load
+        """Load the models and run them once (OnnxInference.preload) before anything is received. Adapters with nothing to load
         (mock, http, test doubles) have no preload and are simply ready. A failure raises: the caller must not start consuming."""
         preload = getattr(adapters.inference(), "preload", None)
         return preload() if callable(preload) else {}

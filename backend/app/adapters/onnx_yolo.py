@@ -187,9 +187,9 @@ def parse_metadata(meta: dict) -> tuple[dict, int]:
 class OnnxYoloModel:
     """One exported YOLOv5 detection model on ONNX Runtime's CPUExecutionProvider.
 
-    `detect(image_bgr, size)` returns the same list of dicts as YoloInference._detect for the PyTorch model:
+    `detect(image_bgr, size)` returns the same list of dicts as the removed PyTorch path's YoloInference._detect (git tag pre-r6-4-pytorch) did:
     {"name", "coords": [x1, y1, x2, y2] (int, truncated), "confidence": round(.., 4)}.
-    Not thread-safe by itself; YoloInference/OnnxInference call it under their lock.
+    Not thread-safe by itself; OnnxInference calls it under their lock.
     """
 
     def __init__(self, path, conf: float, num_threads: int = 0, iou: float = IOU_THRESHOLD, max_det: int = MAX_DET):

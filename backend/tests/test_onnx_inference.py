@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from app.adapters import onnx_yolo
-from app.adapters.inference import (InferenceError, MockInference, NoInference, OnnxInference, YoloInference,
+from app.adapters.inference import (InferenceError, MockInference, NoInference, OnnxInference,
                                     build_inference)
 from app.config import Config
 
@@ -59,9 +59,9 @@ def window(box, conf=0.9, name="windshield"):
     return {"name": name, "coords": list(box), "confidence": conf}
 
 
-def test_it_is_a_yolo_inference_with_its_own_name_and_no_torch_dependency():
+def test_it_is_named_onnx_and_starts_cold_with_no_torch_dependency():
     model = make()
-    assert isinstance(model, YoloInference) and model.name == "onnx" and model.state == "cold"
+    assert model.name == "onnx" and model.state == "cold"
 
 
 def test_no_windshield_means_no_vehicle():
@@ -168,24 +168,27 @@ def test_a_transient_load_failure_is_retried(fake_models):
 # --- choosing the backend -------------------------------------------------------------------------------------------
 
 def base_config(**extra):
-    config = {"YOLOV5_DIR": "yolov5", "WINDOW_MODEL_PATH": "w.pt", "STICKER_MODEL_PATH": "s.pt", "WINDOW_ONNX_PATH": "w.onnx",
-              "STICKER_ONNX_PATH": "s.onnx", "WINDOW_CLASS_NAME": "windshield", "WINDOW_CONF": 0.25, "STICKER_CONF": 0.5,
+    config = {"WINDOW_ONNX_PATH": "w.onnx", "STICKER_ONNX_PATH": "s.onnx", "WINDOW_CLASS_NAME": "windshield", "WINDOW_CONF": 0.25, "STICKER_CONF": 0.5,
               "INFERENCE_IMAGE_SIZE": 640}
     config.update(extra)
     return config
 
 
 def test_build_inference_picks_the_adapter_for_each_backend():
-    assert type(build_inference(base_config(INFERENCE_BACKEND="yolo"))) is YoloInference
     assert type(build_inference(base_config(INFERENCE_BACKEND="onnx"))) is OnnxInference
     assert isinstance(build_inference(base_config(INFERENCE_BACKEND="mock")), MockInference)
     assert isinstance(build_inference(base_config(INFERENCE_BACKEND="none")), NoInference)
 
 
-def test_unset_means_yolo_as_before():
+def test_unset_means_onnx():
     config = base_config()
     assert "INFERENCE_BACKEND" not in config
-    assert type(build_inference(config)) is YoloInference
+    assert type(build_inference(config)) is OnnxInference
+
+
+def test_the_removed_pytorch_backend_is_an_error_that_says_so():
+    with pytest.raises(ValueError, match="removed in R6-4"):
+        build_inference(base_config(INFERENCE_BACKEND="yolo"))
 
 
 def test_onnx_gets_its_own_paths_and_the_shared_settings():
@@ -196,15 +199,15 @@ def test_onnx_gets_its_own_paths_and_the_shared_settings():
     assert model.window_class_names == {"car_window"}
 
 
-@pytest.mark.parametrize("value", ["", "onnxx", "torch", "yolov5", "onnx runtime", "0", "true"])
+@pytest.mark.parametrize("value", ["", "onnxx", "torch", "yolov5", "yolo", "onnx runtime", "0", "true"])
 def test_an_unknown_backend_is_an_error_not_a_silent_yolo(value):
     with pytest.raises(ValueError, match="unknown INFERENCE_BACKEND"):
         build_inference(base_config(INFERENCE_BACKEND=value))
 
 
-@pytest.mark.parametrize("value", [" onnx ", "ONNX", "Yolo"])
+@pytest.mark.parametrize("value", [" onnx ", "ONNX", "Onnx"])
 def test_case_and_surrounding_spaces_are_tolerated(value):
-    assert build_inference(base_config(INFERENCE_BACKEND=value)).name in {"onnx", "yolo"}
+    assert build_inference(base_config(INFERENCE_BACKEND=value)).name == "onnx"
 
 
 def test_the_app_refuses_to_start_with_an_unknown_backend(monkeypatch):
@@ -218,4 +221,4 @@ def test_the_app_refuses_to_start_with_an_unknown_backend(monkeypatch):
 def test_config_defaults_point_at_the_models_folder():
     assert Config.WINDOW_ONNX_PATH.replace("\\", "/").endswith("models/onnx/default.onnx")
     assert Config.STICKER_ONNX_PATH.replace("\\", "/").endswith("models/onnx/last.onnx")
-    assert Config.ONNX_NUM_THREADS == 0 and Config.INFERENCE_BACKEND in {"yolo", "onnx", "mock", "none"}
+    assert Config.ONNX_NUM_THREADS == 0 and Config.INFERENCE_BACKEND == "onnx"

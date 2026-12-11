@@ -32,22 +32,24 @@ def test_backend_is_built_from_the_api_target():
 
 
 def test_the_worker_is_built_from_the_worker_target():
-    """The Phase 2 worker runs the models in-process AND talks to the database, S3 and SQS: that is the `worker` stage
-    (API dependencies + torch + YOLOv5). `api` has no torch."""
+    """The Phase 2 worker runs the models in-process AND talks to the database, S3 and SQS: that is the `inference-worker` stage
+    (API dependencies + onnxruntime + OpenCV, ONNX only since R6-4). `api` has none of it."""
     assert re.search(r"target:\s*inference-worker\b", matrix_entries()["inference-worker"])
     dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text(encoding="utf-8")
-    assert re.search(r"^FROM ai-deps AS inference-worker\s*$", dockerfile, flags=re.MULTILINE)
+    assert re.search(r"^FROM base AS inference-worker\s*$", dockerfile, flags=re.MULTILINE)
     assert "requirements.txt" in dockerfile.split("AS inference-worker", 1)[1].split("AS api", 1)[0]   # sqlalchemy, boto3 ...
 
 
-def test_only_the_worker_needs_the_yolov5_source_and_the_big_disk():
-    entries = matrix_entries()
-    assert re.search(r"yolov5:\s*true", entries["inference-worker"])     # the worker stage copies yolov5 into /opt/yolov5 (build context "yolov5")
-    assert not re.search(r"yolov5:\s*true", entries["backend"])  # the api target never touches it
-    assert not re.search(r"yolov5:\s*true", entries["frontend"])
-    assert "build-contexts: ${{ matrix.yolov5 && 'yolov5=./yolov5' || '' }}" in WORKFLOW
-    for step in ("Free disk space", "Checkout YOLOv5"):
-        assert re.search(rf"name: {step}[^\n]*\n\s+if: matrix\.yolov5", WORKFLOW), step
+def test_no_workflow_step_fetches_pytorch_or_the_yolov5_source():
+    """R6-4: the Worker image is ONNX only, so neither the YOLOv5 checkout, the extra build context nor the big-disk cleanup remain."""
+    for forbidden in ("yolov5", "YOLOV5", "ultralytics", "build-contexts", "Free disk space", "matrix.yolov5"):
+        code = "\n".join(line for line in WORKFLOW.splitlines() if not line.lstrip().startswith("#"))
+        assert forbidden not in code, forbidden
+
+
+def test_the_experimental_onnx_repository_is_not_used():
+    """The ONNX Worker image goes to parking-guardian/inference-worker; the R6 trial repository inference-worker-onnx is not a build target."""
+    assert "inference-worker-onnx" not in WORKFLOW
 
 
 def test_images_go_to_the_repository_named_after_the_component():

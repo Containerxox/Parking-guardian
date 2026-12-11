@@ -1,8 +1,8 @@
-"""How the models are started (INFERENCE_BACKEND) and how many torch threads they use.
+"""How the models are started (INFERENCE_BACKEND) and how many ONNX Runtime threads they use.
 
 What is pinned here:
   * the API starts without loading any model (INFERENCE_BACKEND=none, and the gunicorn hook never warms one up);
-  * torch threads: 0 leaves torch's own default, a positive value is applied.
+  * ONNX Runtime threads: 0 leaves its default, a positive value reaches the model; the removed PyTorch value "yolo" is an error.
 
 gunicorn itself cannot run on Windows (it imports `grp`), so the config file is loaded as a plain Python module and its
 hook is called with a stand-in for gunicorn's worker object.
@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app import create_app
-from app.adapters.inference import NoInference, YoloInference, build_inference
+from app.adapters.inference import NoInference, OnnxInference, build_inference
 
 BACKEND = Path(__file__).resolve().parent.parent
 
@@ -49,12 +49,22 @@ def test_the_backend_setting_picks_the_adapter():
 
     assert isinstance(build_inference({"INFERENCE_BACKEND": "mock", "MOCK_INFERENCE_VERDICT": "violation"}),
                       MockInference)
-    yolo = build_inference({"INFERENCE_BACKEND": "yolo", "YOLOV5_DIR": "yolov5", "WINDOW_MODEL_PATH": "w.pt",
-                            "STICKER_MODEL_PATH": "s.pt", "WINDOW_CLASS_NAME": "car_window", "WINDOW_CONF": 0.25,
-                            "STICKER_CONF": 0.5, "INFERENCE_IMAGE_SIZE": 640, "TORCH_NUM_THREADS": 2})
-    assert isinstance(yolo, YoloInference)
-    assert yolo.state == "cold"          # nothing is loaded just by building it
-    assert yolo.torch_threads == 2       # the Worker's thread setting reaches the model
+    onnx = build_inference({"INFERENCE_BACKEND": "onnx", "WINDOW_ONNX_PATH": "w.onnx", "STICKER_ONNX_PATH": "s.onnx",
+                            "WINDOW_CLASS_NAME": "car_window", "WINDOW_CONF": 0.25, "STICKER_CONF": 0.5,
+                            "INFERENCE_IMAGE_SIZE": 640, "ONNX_NUM_THREADS": 2})
+    assert isinstance(onnx, OnnxInference)
+    assert onnx.state == "cold"          # nothing is loaded just by building it
+    assert onnx.onnx_threads == 2        # the Worker's thread setting reaches the model
+
+
+def test_onnx_is_the_default_and_the_removed_pytorch_value_is_an_error():
+    import pytest
+
+    config = {"WINDOW_ONNX_PATH": "w.onnx", "STICKER_ONNX_PATH": "s.onnx", "WINDOW_CLASS_NAME": "car_window",
+              "WINDOW_CONF": 0.25, "STICKER_CONF": 0.5, "INFERENCE_IMAGE_SIZE": 640}
+    assert isinstance(build_inference(config), OnnxInference)  # INFERENCE_BACKEND unset
+    with pytest.raises(ValueError, match="removed in R6-4"):
+        build_inference({**config, "INFERENCE_BACKEND": "yolo"})
 
 
 # --- the API never loads a model ------------------------------------------------
@@ -75,35 +85,11 @@ def test_the_gunicorn_hook_starts_metrics_and_never_warms_up_a_model():
     assert app.extensions["pg_inference"].warm_ups == 0
 
 
-# --- torch threads ------------------------------------------------------------
+# --- ONNX Runtime threads --------------------------------------------------------
 
-class FakeTorch:
-    def __init__(self):
-        self.calls = []
-
-    def set_num_threads(self, n):
-        self.calls.append(n)
-
-
-def test_torch_threads_are_applied_when_set():
-    model = YoloInference("yolov5", "w.pt", "s.pt", torch_threads=1)
-    torch = FakeTorch()
-
-    model._apply_torch_threads(torch)
-
-    assert torch.calls == [1]
-
-
-def test_torch_threads_are_left_alone_by_default():
-    model = YoloInference("yolov5", "w.pt", "s.pt")
-    torch = FakeTorch()
-
-    model._apply_torch_threads(torch)
-
-    assert torch.calls == []
-
-
-def test_config_default_leaves_torch_untouched():
+def test_config_defaults():
     from app.config import Config
 
-    assert Config.TORCH_NUM_THREADS == 0  # 0 = do not touch torch's default
+    assert Config.ONNX_NUM_THREADS == 0  # 0 = ONNX Runtime's own default
+    assert Config.INFERENCE_BACKEND == "onnx"
+    assert not hasattr(Config, "TORCH_NUM_THREADS") and not hasattr(Config, "YOLOV5_DIR")

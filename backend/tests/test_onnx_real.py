@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from app.adapters import onnx_yolo
-from app.adapters.inference import InferenceError, OnnxInference, YoloInference
+from app.adapters.inference import InferenceError, OnnxInference
 
 ort = pytest.importorskip("onnxruntime")
 BACKEND = pathlib.Path(__file__).resolve().parent.parent
@@ -61,21 +61,6 @@ def test_the_sample_photos_get_the_verdicts_the_pytorch_path_gave(adapter, name)
 
 
 @needs_models
-@needs_samples
-def test_same_boxes_as_pytorch_when_torch_is_available(adapter):
-    pytest.importorskip("torch")
-    yolov5 = BACKEND.parent / "yolov5"
-    if not (yolov5 / "hubconf.py").exists() or not (BACKEND / "models" / "default.pt").exists():
-        pytest.skip("yolov5 source or .pt checkpoints not found")
-    torch_adapter = YoloInference(str(yolov5), str(BACKEND / "models" / "default.pt"), str(BACKEND / "models" / "last.pt"),
-                                            window_class_name="windshield,car_window", window_conf=0.25, sticker_conf=0.5)
-    for name in sorted(EXPECTED):
-        data = (SAMPLES / name).read_bytes()
-        a, b = torch_adapter.analyze(data, name), adapter.analyze(data, name)
-        assert (a.verdict, a.window, a.stickers) == (b.verdict, b.window, b.stickers), name
-
-
-@needs_models
 @pytest.mark.parametrize("shape", [(640, 640), (480, 640), (640, 384), (128, 192), (37, 41), (9, 200), (5, 5)])
 def test_square_and_rectangular_inputs_run(adapter, shape):
     """Squares, landscape, portrait and tiny crops: the network accepts the sizes the letterbox produces."""
@@ -96,32 +81,6 @@ def test_a_one_pixel_crop_raises_inference_error_like_the_pytorch_path(adapter):
     ok, jpeg = cv2.imencode(".jpg", np.zeros((1, 1, 3), dtype=np.uint8))
     with pytest.raises(InferenceError):
         adapter.analyze(jpeg.tobytes(), "x.jpg")
-
-
-@needs_models
-@needs_samples
-def test_raw_network_output_is_close_to_pytorchs(adapter):
-    """Conversion sanity, not a benchmark: the exported network gives (almost) the numbers the checkpoint gives."""
-    torch = pytest.importorskip("torch")
-    yolov5 = BACKEND.parent / "yolov5"
-    if not (yolov5 / "hubconf.py").exists() or not (BACKEND / "models" / "default.pt").exists():
-        pytest.skip("yolov5 source or .pt checkpoints not found")
-    import cv2
-
-    if sys.platform == "win32":
-        pathlib.PosixPath = pathlib.WindowsPath
-    reference = torch.hub.load(str(yolov5), "custom", path=str(BACKEND / "models" / "default.pt"), source="local", verbose=False)
-    image = cv2.cvtColor(cv2.imread(str(SAMPLES / "sample_b.jpg")), cv2.COLOR_BGR2RGB)
-    x, _, _ = onnx_yolo.preprocess(image, 640, 32)
-
-    ours = adapter._window_model.predict(x)
-    with torch.no_grad():
-        theirs = reference.model(torch.from_numpy(x))
-    theirs = (theirs[0] if isinstance(theirs, (list, tuple)) else theirs).numpy()
-
-    assert ours.shape == theirs.shape
-    assert np.abs(ours[..., 4] - theirs[..., 4]).max() < 1e-4   # objectness
-    assert np.abs(ours - theirs).max() < 5e-3                    # box coordinates are in pixels (up to ~640)
 
 
 @needs_models

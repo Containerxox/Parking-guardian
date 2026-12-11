@@ -28,18 +28,18 @@ def test_in_flight_gauge_returns_to_zero(client):
 
 
 def test_mock_inference_does_not_touch_inference_metrics(upload):
-    """MockInference has no lock and no stages; only YoloInference records pg_inference_*."""
+    """MockInference has no lock and no stages; only OnnxInference records pg_inference_*."""
     before = _value("pg_inference_requests_total", verdict="violation", outcome="ok") or 0
     response = upload("RPI-A-GANGNAM-01", "violation.jpg")
     assert response.status_code in (200, 201)
     assert (_value("pg_inference_requests_total", verdict="violation", outcome="ok") or 0) == before
 
 
-def test_yolo_inference_records_invalid_image_and_in_flight():
-    from app.adapters.inference import InvalidImageError, YoloInference
+def test_onnx_inference_records_invalid_image_and_in_flight():
+    from app.adapters.inference import InvalidImageError, OnnxInference
 
     before = _value("pg_inference_requests_total", verdict="", outcome="invalid_image") or 0
-    yolo = YoloInference("/nonexistent", "/no/default.pt", "/no/last.pt")
+    yolo = OnnxInference("/no/default.onnx", "/no/last.onnx")
     try:
         yolo.analyze(b"not an image")
     except InvalidImageError:

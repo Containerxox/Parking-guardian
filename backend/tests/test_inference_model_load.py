@@ -1,4 +1,4 @@
-"""Model loading in the background (YoloInference.warm_up): bounded retries, then give up.
+"""Model loading in the background (OnnxInference.warm_up): bounded retries, then give up.
 
 A Pod whose load failed is NotReady, so the Service sends it no photo; "retry on the next photo" can never
 happen there. A few spaced attempts cover a transient failure (model download not finished, memory spike);
@@ -7,14 +7,14 @@ after the last one `gave_up` turns /healthz red so Kubernetes restarts the conta
 """
 import time
 
-from app.adapters.inference import InferenceError, YoloInference
+from app.adapters.inference import InferenceError, OnnxInference
 
 
-class FlakyYolo(YoloInference):
-    """Fails the first `failures` loads without touching torch."""
+class FlakyYolo(OnnxInference):
+    """Fails the first `failures` loads without touching onnxruntime."""
 
     def __init__(self, failures, **kwargs):
-        super().__init__("yolov5", "window.pt", "sticker.pt", **kwargs)
+        super().__init__("window.onnx", "sticker.onnx", **kwargs)
         self.failures = failures
         self.attempts = 0
 
