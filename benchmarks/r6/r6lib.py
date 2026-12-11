@@ -102,6 +102,48 @@ def build_backend(backend: str, threads: int, window_conf: float | None = None, 
     return build_inference(cfg)
 
 
+def app_stage_totals() -> dict | None:
+    """앱의 pg_inference_stage_seconds 히스토그램의 단계별 (합계 초, 건수). prometheus_client 가 없으면 None."""
+    try:
+        from prometheus_client import REGISTRY
+    except Exception:
+        return None
+    out: dict = {}
+    for fam in REGISTRY.collect():
+        if fam.name != "pg_inference_stage_seconds":
+            continue
+        for sm in fam.samples:
+            st = sm.labels.get("stage")
+            if st is None:
+                continue
+            cur = out.setdefault(st, [0.0, 0.0])
+            if sm.name.endswith("_sum"):
+                cur[0] = sm.value
+            elif sm.name.endswith("_count"):
+                cur[1] = sm.value
+    return {k: tuple(v) for k, v in out.items()}
+
+
+def runtime_info() -> dict:
+    """스레드·라이브러리 상태(하니스와 Worker 의 환경 비교용). 읽지 못하면 None."""
+    info: dict = {"sched_cpus": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+                  "loadavg": os.getloadavg() if hasattr(os, "getloadavg") else None}
+    try:
+        import cv2
+        info["cv2_threads"] = cv2.getNumThreads()
+        build = cv2.getBuildInformation()
+        info["cv2_parallel_framework"] = next((l.split(":", 1)[1].strip() for l in build.splitlines() if "Parallel framework" in l), None)
+    except Exception:
+        info["cv2_threads"] = None
+    try:
+        import torch
+        info["torch_threads"] = torch.get_num_threads()
+        info["torch_interop_threads"] = torch.get_num_interop_threads()
+    except Exception:
+        info["torch_threads"] = None
+    return info
+
+
 def process_stats() -> dict:
     """이 프로세스의 CPU 시간(초)과 메모리(MiB). Linux 는 /proc, 그 밖에는 가능한 만큼. 못 읽으면 None."""
     out = {"cpu_seconds": time.process_time(), "rss_mib": None, "peak_rss_mib": None}

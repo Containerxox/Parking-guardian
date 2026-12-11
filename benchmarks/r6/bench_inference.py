@@ -82,18 +82,25 @@ def child_warm(args) -> dict:
 
     for i in range(args.warmup):
         one(i)
+    app0 = r6lib.app_stage_totals()  # 앱 자신의 단계 히스토그램(Worker 가 /metrics 로 내보내는 것과 같은 계측)
     cg0, ps0 = r6lib.cgroup_cpu_stat(), r6lib.process_stats()
     wall0 = time.perf_counter()
     rows = [one(i) for i in range(args.n)]
     wall = time.perf_counter() - wall0
     cg1, ps1 = r6lib.cgroup_cpu_stat(), r6lib.process_stats()
+    app1 = r6lib.app_stage_totals()
+    app_means = {st: (app1[st][0] - app0.get(st, (0, 0))[0]) / (app1[st][1] - app0.get(st, (0, 0))[1])
+                 for st in app1 if app1[st][1] - app0.get(st, (0, 0))[1] > 0} if app1 else None
     delta = None
     if cg0 and cg1:
         delta = {k: cg1[k] - cg0[k] for k in cg1 if k in cg0 and k in ("usage_usec", "nr_periods", "nr_throttled", "throttled_usec")}
     return {"mode": "warm", "backend": args.backend, "threads": args.threads, "preload": report, "n": args.n, "warmup": args.warmup,
             "wall_seconds": wall, "jobs_per_second_sequential": args.n / wall if wall > 0 else None,
             "cpu_seconds": ps1["cpu_seconds"] - ps0["cpu_seconds"], "rss_mib": ps1["rss_mib"], "peak_rss_mib": ps1["peak_rss_mib"],
-            "cgroup_delta": delta, "rows": rows}
+            "cgroup_delta": delta, "rows": rows,
+            # 하니스 보정용: jobs_per_second_sequential 은 사진마다 따로 하는 디코드(one() 의 imdecode)를 포함하므로 부풀려진다. analyze 만의 값을 따로 둔다.
+            "jobs_per_second_analyze_only": args.n / sum(r["analyze_s"] for r in rows),
+            "app_stage_means_s": app_means, "runtime": r6lib.runtime_info()}
 
 
 def run_child(argv_extra: list[str]) -> dict:
