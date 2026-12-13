@@ -82,13 +82,13 @@ Prototype과 Phase 1 코드는 이 브랜치에서 제거했습니다. 필요하
 |---|---|
 | Frontend | React 19, React Router 7, Vite 8, nginx(컨테이너 서빙) |
 | Backend | Python 3.12, Flask 3, Flask-SQLAlchemy, SQLAlchemy 2, Alembic(Flask-Migrate), PyJWT, bcrypt, gunicorn |
-| AI | YOLOv5 로 학습한 모델을 ONNX Runtime(CPU)으로 추론. 앞유리 탐지 모델 + 스티커 탐지 모델 2단계 판정 (PyTorch 추론은 R6-4 에서 제거, 학습·변환 자료는 `benchmarks/onnx/` 와 태그 `pre-r6-4-pytorch` 에 보존) |
+| AI | YOLOv5 로 학습한 모델을 ONNX Runtime(CPU)으로 추론. 앞유리 탐지 모델 + 스티커 탐지 모델 2단계 판정. PyTorch 추론은 제거했고, 모델 변환과 PyTorch 대비 성능 비교 자료는 `benchmarks/` 에 있음 |
 | Database | PostgreSQL 16(Docker Compose, AWS RDS). 로컬 단독 실행은 SQLite |
 | Storage / Queue | Amazon S3(사진, `STORAGE_BACKEND=s3`), Amazon SQS FIFO + DLQ(`QUEUE_BACKEND=sqs`), boto3. 로컬은 에뮬레이터(Moto, ElasticMQ) |
 | 장비 | Raspberry Pi, picamera2, 차량 점유 판정용 YOLO26s(NCNN) |
-| 관측 | prometheus-client |
+| 관측 | prometheus-client(메트릭), JSON 구조화 로그(`backend/app/jsonlog.py`. 이메일·토큰 같은 민감 값은 마스킹) |
 | 테스트 | pytest(`backend/tests`, `device/`) |
-| CI | GitHub Actions: 이미지 3개(backend, inference-worker, frontend) 빌드 후 ECR 푸시, Config 레포의 이미지 태그 갱신. 인증은 GitHub OIDC |
+| CI | GitHub Actions: develop 에 push 하면 이미지 3개(backend, inference-worker, frontend)를 빌드해 ECR 에 푸시하고, Config 레포 dev 이미지 태그를 갱신. 인증은 GitHub OIDC. 배포는 [Config 레포](https://github.com/Containerxox/Parking-guardian-config)의 Argo CD 가 담당 |
 
 ## 시스템 아키텍처
 
@@ -121,6 +121,8 @@ SQS --> Judge Worker: 작업 선점 -> YOLO 판정 -> 사건 묶기 -> 위반 �
 
 - 판정이 늦어져도 사진 접수는 실패하지 않고, Worker 수만 늘리면 처리량을 높일 수 있습니다.
 - 같은 사진을 다시 보내도(같은 `event_id`) 중복 작업이 만들어지지 않습니다.
+- 이벤트 식별자는 역할이 나뉩니다. `event_id`(사진 한 장, 중복 접수 방지), `session_id`와 `seq`(주차 세션과 순서, 늦게 온 옛 이벤트가 상태를 되돌리지 못하게 함), `job_id`(판정 작업. 큐 메시지에는 이것만 담고 상세 내용은 DB 에서 읽음). 로그에도 이 ID 가 필드로 남아 한 건의 흐름을 따라갈 수 있습니다.
+- 이 앱을 AWS(EKS)에 배포하는 구성은 [Infra](https://github.com/Containerxox/parking-guardian-infra)(Terraform)와 [Config](https://github.com/Containerxox/Parking-guardian-config)(Kubernetes, GitOps) 레포에 있습니다.
 
 
 ## 프로젝트 구조
@@ -141,7 +143,7 @@ SQS --> Judge Worker: 작업 선점 -> YOLO 판정 -> 사건 묶기 -> 위반 �
 ├─ device/                  Raspberry Pi 클라이언트와 PC 시뮬레이터
 ├─ docker/                  PostgreSQL 초기화, ElasticMQ 설정
 ├─ integration/phase2/      Phase 2 통합 시험 스크립트
-├─ docs/                    ADR, 설계·API 문서, 측정 기록
+├─ benchmarks/              ONNX 변환·검증 도구(onnx/), PyTorch 와 ONNX Runtime 성능 비교(r6/)
 └─ docker-compose.yml       로컬 스택 (PostgreSQL, S3/SQS 에뮬레이터, API, Relay, Worker, Frontend)
 ```
 
@@ -202,7 +204,7 @@ docker compose down -v           # 정지하고 이 스택의 데이터까지 �
 
 - 화면 http://127.0.0.1:8080, API http://127.0.0.1:15000/api/v1, PostgreSQL 127.0.0.1:15432
 - AWS에 연결되지 않습니다. S3와 SQS는 에뮬레이터이고 자격 증명은 로컬용 더미입니다.
-- Worker는 ONNX 모델(`backend/models/onnx/default.onnx`, `last.onnx`)을 전제로 합니다. 이미지에는 onnxruntime·OpenCV 만 들어 있어 빌드가 빠릅니다(PyTorch 는 R6-4 에서 제거).
+- Worker는 ONNX 모델(`backend/models/onnx/default.onnx`, `last.onnx`)을 전제로 합니다. 이미지에는 onnxruntime·OpenCV 만 들어 있어 빌드가 빠릅니다(PyTorch 는 쓰지 않습니다).
 - 컨테이너 이름과 네트워크 이름이 `pg-phase2`로 시작하는 것은 `integration/phase2/`의 시험 스크립트가 이 이름으로 찾기 때문입니다.
 
 > 방법 1(Docker 없이 실행)은 관리자 화면과 API만 확인할 수 있습니다. 사진 접수와 판정은 큐와 Worker가 있어야 동작하므로 방법 2를 쓰세요.
