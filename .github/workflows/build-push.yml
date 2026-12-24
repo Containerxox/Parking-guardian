@@ -18,7 +18,7 @@
 #       update-config 가 모든 빌드를 기다리므로 **세 이미지 모두의 태그 갱신이 멈춘다**.
 #       ONNX 모델(S3 v1-onnx/)은 이미지에 없다. Pod 의 initContainer 가 받는다.
 # 2단계: 세 이미지가 ECR 에 있으면 config 리포(Parking-guardian-config)의 overlays/dev/env/kustomization.yaml 에서 images: 의 newTag 세 줄을
-#       이 커밋 해시로 바꿔 커밋·푸시한다. 권한은 Fine-grained PAT(Secret CONFIG_REPO_TOKEN, config 리포 Contents 쓰기만).
+#       이 커밋 해시로 바꿔 커밋·푸시한다. 권한은 CI 전용 GitHub App 의 설치 토큰(Variable CONFIG_APP_CLIENT_ID, Secret CONFIG_APP_PRIVATE_KEY).
 #       Argo CD 가 이 커밋을 보고 자동 적용한다.
 name: Build and push images
 
@@ -146,13 +146,23 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 앱 리포가 아니라 config 리포를 받는다. GITHUB_TOKEN 은 다른 리포에 push 할 수 없으므로 PAT 를 쓴다.
-      # persist-credentials 기본값 true 라 뒤의 git push 가 같은 토큰을 쓴다.
+      # 앱 리포가 아니라 config 리포를 받는다. GITHUB_TOKEN 은 다른 리포에 push 할 수 없으므로 CI 전용 GitHub App 의
+      # 설치 토큰을 쓴다(config 리포 하나, Contents 쓰기만, 1시간 만료). persist-credentials 기본값 true 라 뒤의 git push 가 같은 토큰을 쓴다.
+      - name: Create config repo token
+        id: config-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.CONFIG_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CONFIG_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: Parking-guardian-config
+          permission-contents: write
+
       - name: Checkout config repo
         uses: actions/checkout@v4
         with:
           repository: Containerxox/Parking-guardian-config
-          token: ${{ secrets.CONFIG_REPO_TOKEN }}
+          token: ${{ steps.config-token.outputs.token }}
           path: config
 
       # kustomize edit set image 는 파일을 다시 써서 주석이 사라진다. newTag 세 줄만 정규식으로 바꾼다.
